@@ -55,6 +55,64 @@ export async function discoverModels(nimKey: string | null) {
   };
 }
 
+const VALID_PAPERS: GsPaper[] = ['GS-I', 'GS-II', 'GS-III', 'GS-IV', 'Prelims', 'Essay'];
+
+function toStringArray(val: unknown): string[] {
+  if (!Array.isArray(val)) return [];
+  return val
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      if (item && typeof item === 'object') return JSON.stringify(item);
+      return '';
+    })
+    .filter(Boolean);
+}
+
+export function normalizeSynthesizedPayload(
+  raw: Partial<SynthesizedNotePayload> | undefined,
+  fallbackTitle: string
+): SynthesizedNotePayload {
+  const safe = raw && typeof raw === 'object' ? raw : {};
+  const rawMains: Partial<MainsFramework> =
+    safe.mainsFramework && typeof safe.mainsFramework === 'object' ? safe.mainsFramework : {};
+
+  const gsPaper = VALID_PAPERS.includes(safe.gsPaper as GsPaper)
+    ? (safe.gsPaper as GsPaper)
+    : 'Prelims';
+
+  const mcqs: McqItem[] = Array.isArray(safe.mcqs)
+    ? safe.mcqs
+        .filter((m): m is McqItem => Boolean(m && typeof m === 'object' && typeof m.question === 'string'))
+        .map((m) => ({
+          question: m.question.trim(),
+          options: toStringArray(m.options),
+          answerIndex: Number.isInteger(m.answerIndex) ? m.answerIndex : 0,
+          explanation: typeof m.explanation === 'string' ? m.explanation.trim() : '',
+        }))
+    : [];
+
+  return {
+    title: typeof safe.title === 'string' && safe.title.trim() ? safe.title.trim() : fallbackTitle.trim() || 'Untitled UPSC Note',
+    gsPaper,
+    syllabusTopic:
+      typeof safe.syllabusTopic === 'string' && safe.syllabusTopic.trim()
+        ? safe.syllabusTopic.trim()
+        : 'Current Affairs & Policy',
+    seedKeywords: toStringArray(safe.seedKeywords),
+    prelimsFacts: toStringArray(safe.prelimsFacts),
+    mcqs,
+    mainsFramework: {
+      introHook: typeof rawMains.introHook === 'string' ? rawMains.introHook.trim() : '',
+      coreArguments: toStringArray(rawMains.coreArguments),
+      dataAndCases: toStringArray(rawMains.dataAndCases),
+      challenges: toStringArray(rawMains.challenges),
+      wayForward: toStringArray(rawMains.wayForward),
+      modelAnswer150: typeof rawMains.modelAnswer150 === 'string' ? rawMains.modelAnswer150.trim() : '',
+    },
+    valueAdd: toStringArray(safe.valueAdd),
+  };
+}
+
 export async function synthesizeUpscNote(params: {
   sourceTitle: string;
   sourceText: string;
@@ -123,5 +181,5 @@ Never invent statistics or citations not present in the source.`;
     throw new Error(data.message || data.error || `AI synthesis failed (HTTP ${res.status})`);
   }
 
-  return data.json;
+  return normalizeSynthesizedPayload(data.json, params.sourceTitle);
 }

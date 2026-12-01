@@ -95,36 +95,60 @@ export function computeInterlinks(target: EvergreenNote, allNotes: EvergreenNote
  */
 export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | 'createdAt' | 'updatedAt' | 'nextReviewAt' | 'reviewIntervalDays' | 'revisionCount' | 'interlinks'>): Promise<EvergreenNote> {
   const all = await db.notes.toArray();
-  const normalizedTitle = incoming.title.trim().toLowerCase();
+  const dedup = (arr?: string[]) =>
+    Array.from(
+      new Set(
+        (Array.isArray(arr) ? arr : [])
+          .map((s) => (typeof s === 'string' ? s.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+
+  const safeTitle = (typeof incoming.title === 'string' ? incoming.title.trim() : '') || 'Untitled UPSC Note';
+  const safeSeeds = dedup(incoming.seedKeywords);
+  const safePrelims = dedup(incoming.prelimsFacts);
+  const safeMcqs = Array.isArray(incoming.mcqs) ? incoming.mcqs : [];
+  const safeValueAdd = dedup(incoming.valueAdd);
+  const safeSources = Array.isArray(incoming.sources) ? incoming.sources : [];
+  const safeMains: MainsFramework = {
+    introHook: typeof incoming.mainsFramework?.introHook === 'string' ? incoming.mainsFramework.introHook.trim() : '',
+    coreArguments: dedup(incoming.mainsFramework?.coreArguments),
+    dataAndCases: dedup(incoming.mainsFramework?.dataAndCases),
+    challenges: dedup(incoming.mainsFramework?.challenges),
+    wayForward: dedup(incoming.mainsFramework?.wayForward),
+    modelAnswer150:
+      typeof incoming.mainsFramework?.modelAnswer150 === 'string' ? incoming.mainsFramework.modelAnswer150.trim() : '',
+  };
+
+  const normalizedTitle = safeTitle.toLowerCase();
   const existing = all.find(
     (n) =>
-      n.title.trim().toLowerCase() === normalizedTitle ||
+      (n.title || '').trim().toLowerCase() === normalizedTitle ||
       (n.gsPaper === incoming.gsPaper &&
-        n.seedKeywords.filter((k) => incoming.seedKeywords.includes(k)).length >= 3)
+        (n.seedKeywords || []).filter((k) => safeSeeds.includes(k)).length >= 3)
   );
 
   const now = new Date().toISOString();
-  const dedup = (arr: string[]) => Array.from(new Set(arr.map((s) => s.trim()).filter(Boolean)));
 
   if (existing) {
     const updated: EvergreenNote = {
       ...existing,
-      prelimsFacts: dedup([...existing.prelimsFacts, ...incoming.prelimsFacts]),
-      mcqs: [...existing.mcqs, ...incoming.mcqs].slice(0, 8),
+      prelimsFacts: dedup([...(existing.prelimsFacts || []), ...safePrelims]),
+      mcqs: [...(existing.mcqs || []), ...safeMcqs].slice(0, 8),
       mainsFramework: {
-        introHook: incoming.mainsFramework.introHook || existing.mainsFramework.introHook,
-        coreArguments: dedup([...existing.mainsFramework.coreArguments, ...incoming.mainsFramework.coreArguments]),
-        dataAndCases: dedup([...existing.mainsFramework.dataAndCases, ...incoming.mainsFramework.dataAndCases]),
-        challenges: dedup([...existing.mainsFramework.challenges, ...incoming.mainsFramework.challenges]),
-        wayForward: dedup([...existing.mainsFramework.wayForward, ...incoming.mainsFramework.wayForward]),
-        modelAnswer150: incoming.mainsFramework.modelAnswer150 || existing.mainsFramework.modelAnswer150,
+        introHook: safeMains.introHook || existing.mainsFramework?.introHook || '',
+        coreArguments: dedup([...(existing.mainsFramework?.coreArguments || []), ...safeMains.coreArguments]),
+        dataAndCases: dedup([...(existing.mainsFramework?.dataAndCases || []), ...safeMains.dataAndCases]),
+        challenges: dedup([...(existing.mainsFramework?.challenges || []), ...safeMains.challenges]),
+        wayForward: dedup([...(existing.mainsFramework?.wayForward || []), ...safeMains.wayForward]),
+        modelAnswer150: safeMains.modelAnswer150 || existing.mainsFramework?.modelAnswer150 || '',
       },
-      valueAdd: dedup([...existing.valueAdd, ...incoming.valueAdd]),
+      valueAdd: dedup([...(existing.valueAdd || []), ...safeValueAdd]),
       sources: [
-        ...existing.sources,
-        ...incoming.sources.filter((s) => !existing.sources.some((e) => e.url === s.url)),
+        ...(existing.sources || []),
+        ...safeSources.filter((s) => !(existing.sources || []).some((e) => e.url === s.url)),
       ],
-      seedKeywords: dedup([...existing.seedKeywords, ...incoming.seedKeywords]),
+      seedKeywords: dedup([...(existing.seedKeywords || []), ...safeSeeds]),
       updatedAt: now,
     };
     updated.interlinks = computeInterlinks(updated, all);
@@ -135,9 +159,15 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
   const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
   const created: EvergreenNote = {
     id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    ...incoming,
-    prelimsFacts: dedup(incoming.prelimsFacts),
-    valueAdd: dedup(incoming.valueAdd),
+    title: safeTitle,
+    gsPaper: incoming.gsPaper || 'Prelims',
+    syllabusTopic: incoming.syllabusTopic || 'Current Affairs & Policy',
+    seedKeywords: safeSeeds,
+    prelimsFacts: safePrelims,
+    mcqs: safeMcqs,
+    mainsFramework: safeMains,
+    valueAdd: safeValueAdd,
+    sources: safeSources,
     interlinks: [],
     createdAt: now,
     updatedAt: now,

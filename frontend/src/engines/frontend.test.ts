@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { normalizeSynthesizedPayload } from './aiEngine';
 import { deduplicateConsecutiveLines, sanitizePdfText } from './exportEngine';
 import { filterStructuralChrome, reconstructReadingOrder } from './extractor';
 
@@ -36,5 +37,17 @@ describe('PDF & Text Sanitization', () => {
     ];
     const text = reconstructReadingOrder(items, 600);
     expect(text.indexOf('Left-1')).toBeLessThan(text.indexOf('Right-1'));
+  });
+
+  it('normalizes partial AI payloads without throwing on undefined fields', () => {
+    const normalized = normalizeSynthesizedPayload(
+      { prelimsFacts: ['Fact 1', undefined as unknown as string] },
+      'Fallback Topic Title'
+    );
+    expect(normalized.title).toBe('Fallback Topic Title');
+    expect(normalized.gsPaper).toBe('Prelims');
+    expect(normalized.prelimsFacts).toEqual(['Fact 1']);
+    expect(normalized.mainsFramework.coreArguments).toEqual([]);
+    expect(normalized.valueAdd).toEqual([]);
   });
 });
