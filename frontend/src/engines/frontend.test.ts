@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { validateBackupPayload } from '../db/database';
+import { computeSubjectMastery, validateBackupPayload, type EvergreenNote, type McqAttempt } from '../db/database';
+import { matchSyllabusNodes } from '../db/syllabus';
 import { normalizeSynthesizedPayload } from './aiEngine';
 import { deduplicateConsecutiveLines, sanitizePdfText } from './exportEngine';
 import { filterStructuralChrome, reconstructReadingOrder } from './extractor';
@@ -65,5 +66,60 @@ describe('PDF & Text Sanitization', () => {
   it('rejects corrupted backup payloads during schema validation', () => {
     expect(() => validateBackupPayload('{"notes":[{"id":"1"}]}')).toThrow();
     expect(() => validateBackupPayload('{"invalid":true}')).toThrow();
+  });
+
+  it('maps notes to hierarchical UPSC + APPSC syllabus nodes and computes real mastery', () => {
+    const matched = matchSyllabusNodes('16th Finance Commission under Article 280 and federalism');
+    expect(matched.some((n) => n.id === 'gs2-polity-federalism')).toBe(true);
+    expect(matched[0].appscExtension).toContain('16th Finance Commission');
+
+    const sampleNotes: EvergreenNote[] = [
+      {
+        id: 'n1',
+        title: 'Finance Commission',
+        gsPaper: 'GS-II',
+        syllabusTopic: 'Polity',
+        seedKeywords: ['article 280', 'federalism'],
+        prelimsFacts: ['Art 280'],
+        mcqs: [],
+        mainsFramework: {
+          introHook: 'Art 280',
+          coreArguments: ['Vertical devolution'],
+          dataAndCases: [],
+          challenges: [],
+          wayForward: [],
+          modelAnswer150: '',
+        },
+        valueAdd: [],
+        sources: [],
+        interlinks: [],
+        syllabusNodeIds: ['gs2-polity-federalism'],
+        createdAt: '2026-12-01',
+        updatedAt: '2026-12-01',
+        nextReviewAt: '2026-12-02',
+        reviewIntervalDays: 1,
+        revisionCount: 2,
+      },
+    ];
+
+    const attempts: McqAttempt[] = [
+      {
+        id: 'a1',
+        noteId: 'n1',
+        question: 'Q1',
+        selectedIndex: 0,
+        correctIndex: 0,
+        isCorrect: true,
+        confidence: 'certain',
+        timestamp: '2026-12-01',
+      },
+    ];
+
+    const mastery = computeSubjectMastery(sampleNotes, attempts, 'BOTH');
+    const polity = mastery.find((m) => m.subject === 'Indian Polity');
+    expect(polity).toBeDefined();
+    expect(polity!.accuracyPct).toBe(100);
+    expect(polity!.coveredNodes).toBe(1);
+    expect(polity!.masteryPct).toBeGreaterThan(50);
   });
 });

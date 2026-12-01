@@ -1,6 +1,19 @@
 import Dexie, { type Table } from 'dexie';
+import { matchSyllabusNodes, OFFICIAL_SYLLABUS, type ExamTrack } from './syllabus';
 
 export type GsPaper = 'GS-I' | 'GS-II' | 'GS-III' | 'GS-IV' | 'Prelims' | 'Essay';
+export type ConfidenceLevel = 'certain' | 'probable' | 'guessed';
+
+export interface McqAttempt {
+  id: string;
+  noteId: string;
+  question: string;
+  selectedIndex: number;
+  correctIndex: number;
+  isCorrect: boolean;
+  confidence: ConfidenceLevel;
+  timestamp: string;
+}
 
 export interface McqItem {
   question: string;
@@ -36,6 +49,9 @@ export interface EvergreenNote {
   valueAdd: string[];
   sources: SourceLink[];
   interlinks: string[];
+  syllabusNodeIds?: string[];
+  examLens?: ExamTrack;
+  appscContext?: string;
   createdAt: string;
   updatedAt: string;
   nextReviewAt: string;
@@ -64,12 +80,18 @@ export interface DigestCluster {
 class UpscEvergreenDb extends Dexie {
   notes!: Table<EvergreenNote, string>;
   digest!: Table<DigestCluster, string>;
+  attempts!: Table<McqAttempt, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
     this.version(1).stores({
       notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
       digest: 'clusterId, gsPaper, relevanceScore',
+    });
+    this.version(2).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
     });
   }
 }
@@ -119,6 +141,18 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     modelAnswer150:
       typeof incoming.mainsFramework?.modelAnswer150 === 'string' ? incoming.mainsFramework.modelAnswer150.trim() : '',
   };
+
+  const matchedNodes = matchSyllabusNodes(
+    `${safeTitle} ${incoming.syllabusTopic || ''} ${safeSeeds.join(' ')} ${safePrelims.join(' ')}`
+  );
+  const autoNodeIds = matchedNodes.map((n) => n.id);
+  const autoAppsc = matchedNodes.find((n) => n.appscExtension)?.appscExtension;
+  const autoLens: ExamTrack =
+    matchedNodes.some((n) => n.exam === 'BOTH')
+      ? 'BOTH'
+      : matchedNodes.some((n) => n.exam === 'APPSC')
+      ? 'APPSC'
+      : 'UPSC';
 
   const normalizedTitle = safeTitle.toLowerCase();
   const existing = all.find(
@@ -170,6 +204,9 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
         ...safeSources.filter((s) => !(existing.sources || []).some((e) => e.url === s.url)),
       ],
       seedKeywords: dedup([...(existing.seedKeywords || []), ...safeSeeds]),
+      syllabusNodeIds: dedup([...(existing.syllabusNodeIds || []), ...autoNodeIds]),
+      examLens: existing.examLens || autoLens,
+      appscContext: existing.appscContext || autoAppsc,
       updatedAt: now,
     };
     updated.interlinks = computeInterlinks(updated, all);
@@ -191,6 +228,9 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     valueAdd: safeValueAdd,
     sources: safeSources,
     interlinks: [],
+    syllabusNodeIds: autoNodeIds,
+    examLens: autoLens,
+    appscContext: autoAppsc,
     createdAt: now,
     updatedAt: now,
     nextReviewAt: tomorrow,
@@ -201,6 +241,88 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
   await db.notes.put(created);
   await syncBidirectionalLinks(created);
   return created;
+}
+
+export async function recordMcqAttempt(params: {
+  noteId: string;
+  question: string;
+  selectedIndex: number;
+  correctIndex: number;
+  confidence: ConfidenceLevel;
+}): Promise<McqAttempt> {
+  const attempt: McqAttempt = {
+    id: `att-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    noteId: params.noteId,
+    question: params.question,
+    selectedIndex: params.selectedIndex,
+    correctIndex: params.correctIndex,
+    isCorrect: params.selectedIndex === params.correctIndex,
+    confidence: params.confidence,
+    timestamp: new Date().toISOString(),
+  };
+  await db.attempts.put(attempt);
+  return attempt;
+}
+
+export interface SubjectMastery {
+  subject: string;
+  nodeCount: number;
+  coveredNodes: number;
+  accuracyPct: number;
+  masteryPct: number;
+}
+
+export function computeSubjectMastery(
+  notes: EvergreenNote[],
+  attempts: McqAttempt[],
+  examFilter: ExamTrack = 'BOTH'
+): SubjectMastery[] {
+  const relevantNodes = OFFICIAL_SYLLABUS.filter(
+    (n) => examFilter === 'BOTH' || n.exam === 'BOTH' || n.exam === examFilter
+  );
+  const bySubject = new Map<string, typeof relevantNodes>();
+  for (const node of relevantNodes) {
+    const arr = bySubject.get(node.subject) || [];
+    arr.push(node);
+    bySubject.set(node.subject, arr);
+  }
+
+  const out: SubjectMastery[] = [];
+  for (const [subject, nodes] of bySubject.entries()) {
+    const nodeIds = new Set(nodes.map((n) => n.id));
+    const subjectNotes = notes.filter((note) =>
+      (note.syllabusNodeIds || []).some((id) => nodeIds.has(id))
+    );
+    const coveredSet = new Set<string>();
+    let totalRevisions = 0;
+    for (const note of subjectNotes) {
+      totalRevisions += note.revisionCount || 0;
+      for (const id of note.syllabusNodeIds || []) {
+        if (nodeIds.has(id)) coveredSet.add(id);
+      }
+    }
+
+    const noteIds = new Set(subjectNotes.map((n) => n.id));
+    const subjectAttempts = attempts.filter((a) => noteIds.has(a.noteId));
+    const correctCount = subjectAttempts.filter((a) => a.isCorrect).length;
+    const accuracyPct =
+      subjectAttempts.length > 0 ? Math.round((correctCount / subjectAttempts.length) * 100) : 0;
+
+    // Mastery = 50% MCQ accuracy + 30% syllabus coverage + 20% revision consistency (never just reading)
+    const coveragePct = nodes.length > 0 ? (coveredSet.size / nodes.length) * 100 : 0;
+    const revisionScore = Math.min(100, totalRevisions * 20);
+    const masteryPct = Math.round(accuracyPct * 0.5 + coveragePct * 0.3 + revisionScore * 0.2);
+
+    out.push({
+      subject,
+      nodeCount: nodes.length,
+      coveredNodes: coveredSet.size,
+      accuracyPct,
+      masteryPct,
+    });
+  }
+
+  return out.sort((a, b) => a.masteryPct - b.masteryPct);
 }
 
 export async function exportFullBackupJson(): Promise<string> {

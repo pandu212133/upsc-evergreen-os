@@ -1,26 +1,41 @@
-import { Download, Share2, Trash2, BookOpen } from 'lucide-react';
+import { BookOpen, Download, Layers, Share2, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { db, type EvergreenNote, type GsPaper } from '../db/database';
+import {
+  computeSubjectMastery,
+  db,
+  recordMcqAttempt,
+  type ConfidenceLevel,
+  type EvergreenNote,
+  type GsPaper,
+  type McqAttempt,
+} from '../db/database';
+import { OFFICIAL_SYLLABUS, type ExamTrack } from '../db/syllabus';
 import { exportNotesToA4Pdf, shareToAppleNotes } from '../engines/exportEngine';
 
 const PAPERS: Array<GsPaper | 'ALL'> = ['ALL', 'GS-I', 'GS-II', 'GS-III', 'GS-IV', 'Prelims', 'Essay'];
 
-export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
+export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number; examTrack: ExamTrack }) {
   const [notes, setNotes] = useState<EvergreenNote[]>([]);
+  const [attempts, setAttempts] = useState<McqAttempt[]>([]);
+  const [viewMode, setViewMode] = useState<'notes' | 'syllabus'>('notes');
   const [filter, setFilter] = useState<GsPaper | 'ALL'>('ALL');
+  const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [activeId, setActiveId] = useState<string | null>(null);
   const [lens, setLens] = useState<'prelims' | 'mains'>('mains');
+  const [confidence, setConfidence] = useState<ConfidenceLevel>('certain');
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [deletedUndo, setDeletedUndo] = useState<EvergreenNote | null>(null);
 
   useEffect(() => {
     db.notes.orderBy('updatedAt').reverse().toArray().then(setNotes);
+    db.attempts.toArray().then(setAttempts);
   }, [refreshSignal]);
 
   const filtered = notes.filter((n) => {
     if (filter !== 'ALL' && n.gsPaper !== filter) return false;
+    if (selectedNodeId && !(n.syllabusNodeIds || []).includes(selectedNodeId)) return false;
     if (search.trim()) {
       const q = search.toLowerCase();
       return (
@@ -33,6 +48,7 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
   });
 
   const activeNote = notes.find((n) => n.id === activeId) || filtered[0] || null;
+  const masteryList = computeSubjectMastery(notes, attempts, examTrack);
 
   async function handleDelete(id: string) {
     const target = notes.find((n) => n.id === id);
@@ -57,45 +73,83 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
     setStatus(shared ? 'Opened iOS/macOS Share Sheet.' : 'Copied Markdown note to clipboard.');
   }
 
+  async function handleAnswerMcq(note: EvergreenNote, qi: number, optionIndex: number, correctIndex: number, question: string) {
+    const key = `${note.id}-${qi}`;
+    setMcqAnswers((prev) => ({ ...prev, [key]: optionIndex }));
+    const saved = await recordMcqAttempt({
+      noteId: note.id,
+      question,
+      selectedIndex: optionIndex,
+      correctIndex,
+      confidence,
+    });
+    setAttempts((prev) => [...prev, saved]);
+  }
+
   return (
     <div>
       <div className="card">
         <div className="card-header">
           <div>
-            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>Evergreen Syllabus Notes ({notes.length})</h2>
+            <h2 style={{ margin: 0, fontSize: '1.15rem' }}>
+              Evergreen Syllabus Notes ({notes.length})
+            </h2>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Living topic notes updated incrementally—never duplicated.
+              Exam Lens: <strong>{examTrack === 'BOTH' ? 'UPSC + AP Group 1' : examTrack}</strong> • {attempts.length} MCQ attempts tracked
             </p>
           </div>
-          {filtered.length > 0 && (
+          <div style={{ display: 'flex', gap: 6 }}>
             <button
-              className="btn-primary"
-              onClick={() => exportNotesToA4Pdf(filtered, 'upsc-evergreen-notes.pdf')}
+              className={viewMode === 'notes' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setViewMode('notes')}
             >
-              <Download size={15} /> A4 PDF
+              Notes
             </button>
-          )}
+            <button
+              className={viewMode === 'syllabus' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setViewMode('syllabus')}
+            >
+              <Layers size={15} /> Syllabus Tree
+            </button>
+            {filtered.length > 0 && (
+              <button
+                className="btn-secondary"
+                onClick={() => exportNotesToA4Pdf(filtered, 'upsc-evergreen-notes.pdf')}
+                title="Export A4 PDF"
+              >
+                <Download size={15} />
+              </button>
+            )}
+          </div>
         </div>
 
-        <input
-          type="search"
-          placeholder="Search topic, GS paper, or keyword..."
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          style={{ marginBottom: 10 }}
-        />
-
-        <div className="pill-row" style={{ marginBottom: 0 }}>
-          {PAPERS.map((p) => (
-            <button
-              key={p}
-              className={`filter-pill ${filter === p ? 'active' : ''}`}
-              onClick={() => setFilter(p)}
-            >
-              {p}
-            </button>
-          ))}
-        </div>
+        {viewMode === 'notes' && (
+          <>
+            <input
+              type="search"
+              placeholder="Search topic, GS paper, or keyword..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              style={{ marginBottom: 10 }}
+            />
+            <div className="pill-row" style={{ marginBottom: 0 }}>
+              {PAPERS.map((p) => (
+                <button
+                  key={p}
+                  className={`filter-pill ${filter === p ? 'active' : ''}`}
+                  onClick={() => setFilter(p)}
+                >
+                  {p}
+                </button>
+              ))}
+              {selectedNodeId && (
+                <button className="filter-pill active" onClick={() => setSelectedNodeId(null)}>
+                  Clear Syllabus Filter ×
+                </button>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {status && <div className="status-banner">{status}</div>}
@@ -108,10 +162,71 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {viewMode === 'syllabus' ? (
+        <div className="grid-2">
+          {masteryList.map((m) => {
+            const subjectNodes = OFFICIAL_SYLLABUS.filter(
+              (n) =>
+                n.subject === m.subject &&
+                (examTrack === 'BOTH' || n.exam === 'BOTH' || n.exam === examTrack)
+            );
+            return (
+              <div key={m.subject} className="card">
+                <div className="card-header">
+                  <div>
+                    <h3 style={{ margin: 0, fontSize: '1rem' }}>{m.subject}</h3>
+                    <div className="muted" style={{ fontSize: '0.8rem' }}>
+                      {m.coveredNodes}/{m.nodeCount} nodes covered • Accuracy {m.accuracyPct}%
+                    </div>
+                  </div>
+                  <span className={`badge ${m.masteryPct >= 70 ? 'success' : 'warning'}`}>
+                    Mastery {m.masteryPct}%
+                  </span>
+                </div>
+                <div
+                  style={{
+                    height: 6,
+                    borderRadius: 999,
+                    background: 'var(--surface-2)',
+                    overflow: 'hidden',
+                    marginBottom: 10,
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${m.masteryPct}%`,
+                      height: '100%',
+                      background: m.masteryPct >= 70 ? 'var(--success)' : 'var(--accent)',
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {subjectNodes.map((node) => {
+                    const count = notes.filter((x) => (x.syllabusNodeIds || []).includes(node.id)).length;
+                    return (
+                      <button
+                        key={node.id}
+                        className="btn-secondary"
+                        style={{ justifyContent: 'space-between', textAlign: 'left', fontSize: '0.82rem' }}
+                        onClick={() => {
+                          setSelectedNodeId(node.id);
+                          setViewMode('notes');
+                        }}
+                      >
+                        <span>{node.title}</span>
+                        <span className="badge">{count} notes</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : filtered.length === 0 ? (
         <div className="card">
           <p className="muted" style={{ margin: 0 }}>
-            No Evergreen Notes yet. Merge a cluster from <strong>Digest</strong> or clip a PDF/URL from <strong>Clipper</strong>.
+            No Evergreen Notes match this filter yet. Merge a cluster from <strong>Digest</strong> or clip a PDF/URL from <strong>Clip/PDF</strong>.
           </p>
         </div>
       ) : (
@@ -128,7 +243,10 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
-                  <span className="badge">{n.gsPaper}</span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    <span className="badge">{n.gsPaper}</span>
+                    {n.examLens && <span className="badge success">{n.examLens}</span>}
+                  </div>
                   <span className="muted" style={{ fontSize: '0.75rem' }}>
                     {n.updatedAt.slice(0, 10)}
                   </span>
@@ -167,6 +285,20 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
                   </button>
                 </div>
               </div>
+
+              {(examTrack === 'APPSC' || examTrack === 'BOTH') && activeNote.appscContext && (
+                <div
+                  style={{
+                    padding: 10,
+                    borderRadius: 10,
+                    background: 'var(--accent-soft)',
+                    fontSize: '0.84rem',
+                    marginBottom: 12,
+                  }}
+                >
+                  <strong>APPSC Group 1 Regional Lens:</strong> {activeNote.appscContext}
+                </div>
+              )}
 
               <div className="pill-row">
                 <button
@@ -229,6 +361,20 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
                       ))}
                     </ul>
                   </div>
+                  <div className="pill-row" style={{ marginBottom: 0 }}>
+                    <span className="muted" style={{ fontSize: '0.8rem', alignSelf: 'center' }}>
+                      Confidence before answering:
+                    </span>
+                    {(['certain', 'probable', 'guessed'] as const).map((c) => (
+                      <button
+                        key={c}
+                        className={`filter-pill ${confidence === c ? 'active' : ''}`}
+                        onClick={() => setConfidence(c)}
+                      >
+                        {c}
+                      </button>
+                    ))}
+                  </div>
                   {activeNote.mcqs.map((q, qi) => {
                     const key = `${activeNote.id}-${qi}`;
                     const picked = mcqAnswers[key];
@@ -252,7 +398,7 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
                                       : 'var(--danger)'
                                     : 'var(--border)',
                               }}
-                              onClick={() => setMcqAnswers((prev) => ({ ...prev, [key]: oi }))}
+                              onClick={() => handleAnswerMcq(activeNote, qi, oi, q.answerIndex, q.question)}
                             >
                               {opt}
                             </button>

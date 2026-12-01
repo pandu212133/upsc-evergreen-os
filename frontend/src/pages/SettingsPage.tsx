@@ -1,5 +1,6 @@
 import { Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
+import type { ExamTrack } from '../db/syllabus';
 import { discoverModels, testNimConnection } from '../engines/aiEngine';
 import {
   clearEncryptedVault,
@@ -17,6 +18,8 @@ interface Props {
   onChangeTheme: (t: 'system' | 'light' | 'dark') => void;
   fontSize: 'sm' | 'md' | 'lg';
   onChangeFontSize: (s: 'sm' | 'md' | 'lg') => void;
+  examTrack: ExamTrack;
+  onChangeExamTrack: (e: ExamTrack) => void;
 }
 
 export function SettingsPage({
@@ -26,6 +29,8 @@ export function SettingsPage({
   onChangeTheme,
   fontSize,
   onChangeFontSize,
+  examTrack,
+  onChangeExamTrack,
 }: Props) {
   const [cfg, setCfg] = useState(loadGatewayConfig);
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -262,6 +267,25 @@ export function SettingsPage({
       </div>
 
       <div className="card">
+        <h3 style={{ margin: '0 0 10px' }}>Target Examination Lens</h3>
+        <div className="pill-row" style={{ marginBottom: 14 }}>
+          {(
+            [
+              { id: 'BOTH', label: 'Combined (UPSC + AP Group 1)' },
+              { id: 'UPSC', label: 'UPSC CSE Only' },
+              { id: 'APPSC', label: 'APPSC Group 1 Focus' },
+            ] as const
+          ).map((item) => (
+            <button
+              key={item.id}
+              className={`filter-pill ${examTrack === item.id ? 'active' : ''}`}
+              onClick={() => onChangeExamTrack(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+
         <h3 style={{ margin: '0 0 10px' }}>Appearance &amp; Readability</h3>
         <div className="pill-row">
           {(['system', 'light', 'dark'] as const).map((t) => (

@@ -1,5 +1,6 @@
 import { BookMarked, Brain, FileUp, Lock, Newspaper, Search, Settings, Unlock } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { ExamTrack } from './db/syllabus';
 import { ClipperPage } from './pages/ClipperPage';
 import { DigestPage } from './pages/DigestPage';
 import { NotesPage } from './pages/NotesPage';
@@ -19,6 +20,13 @@ export function App() {
   const [fontSize, setFontSize] = useState<'sm' | 'md' | 'lg'>(
     () => (localStorage.getItem('upsc_os_font_size') as 'sm' | 'md' | 'lg') || 'md'
   );
+  const [examTrack, setExamTrack] = useState<ExamTrack>(
+    () => (localStorage.getItem('upsc_os_exam_track') as ExamTrack) || 'BOTH'
+  );
+
+  useEffect(() => {
+    localStorage.setItem('upsc_os_exam_track', examTrack);
+  }, [examTrack]);
 
   useEffect(() => {
     localStorage.setItem('upsc_os_theme', theme);
@@ -89,7 +97,7 @@ export function App() {
             onNoteSaved={triggerRefresh}
           />
         )}
-        {tab === 'notes' && <NotesPage refreshSignal={refreshSignal} />}
+        {tab === 'notes' && <NotesPage refreshSignal={refreshSignal} examTrack={examTrack} />}
         {tab === 'clipper' && (
           <ClipperPage
             nimKey={nimKey}
@@ -113,6 +121,8 @@ export function App() {
             onChangeTheme={setTheme}
             fontSize={fontSize}
             onChangeFontSize={setFontSize}
+            examTrack={examTrack}
+            onChangeExamTrack={setExamTrack}
           />
         )}
       </main>
