@@ -568,6 +568,35 @@ export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number;
                 );
               })()}
 
+              {activeNote.claims && activeNote.claims.length > 0 && (
+                <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                  <div className="muted" style={{ fontSize: '0.8rem', fontWeight: 600, marginBottom: 6 }}>
+                    Claim-Level Evidence Ledger ({activeNote.claims.length}):
+                  </div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                    {activeNote.claims.slice(0, 6).map((c) => (
+                      <div
+                        key={c.id}
+                        style={{
+                          padding: 8,
+                          borderRadius: 8,
+                          background: 'var(--surface-2)',
+                          fontSize: '0.8rem',
+                        }}
+                      >
+                        <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, marginBottom: 2 }}>
+                          <span className={`badge ${c.verificationStatus === 'verified-primary' ? 'success' : 'warning'}`}>
+                            {c.verificationStatus}
+                          </span>
+                          <span className="muted">{c.publishedDate}</span>
+                        </div>
+                        <div>{c.statement}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {activeNote.interlinks.length > 0 && (
                 <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
                   <div className="muted" style={{ fontSize: '0.8rem', display: 'flex', alignItems: 'center', gap: 6 }}>

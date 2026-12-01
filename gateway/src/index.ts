@@ -171,7 +171,17 @@ export default {
             'MEA / India Diplomacy',
             'The Hindu / UPSC Policy',
           ],
-          searchAdapters: ['wikipedia', 'openalex', 'crossref', 'arxiv', 'europepmc'],
+          searchAdapters: [
+            'govin',
+            'prs',
+            'sc',
+            'appsc',
+            'wikipedia',
+            'openalex',
+            'crossref',
+            'arxiv',
+            'europepmc',
+          ],
         },
         200,
         origin

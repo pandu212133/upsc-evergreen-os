@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { computeSubjectMastery, validateBackupPayload, type EvergreenNote, type McqAttempt } from '../db/database';
+import {
+  classifySourceAuthority,
+  computeSubjectMastery,
+  validateBackupPayload,
+  type EvergreenNote,
+  type McqAttempt,
+} from '../db/database';
 import { findRelatedPyqs, VERIFIED_PYQ_SEEDS } from '../db/pyqs';
 import { matchSyllabusNodes } from '../db/syllabus';
 import { normalizeSynthesizedPayload } from './aiEngine';
@@ -157,5 +163,12 @@ describe('PDF & Text Sanitization', () => {
     expect(chunks.length).toBeGreaterThan(3);
     expect(chunks[0].startPage).toBe(1);
     expect(chunks[chunks.length - 1].endPage).toBe(99);
+  });
+
+  it('classifies claim-level source authority accurately', () => {
+    expect(classifySourceAuthority('https://pib.gov.in/PressRelease.aspx', true)).toBe('verified-primary');
+    expect(classifySourceAuthority('https://prsindia.org/billtrack/123', true)).toBe('verified-primary');
+    expect(classifySourceAuthority('https://en.wikipedia.org/wiki/India', true)).toBe('verified-secondary');
+    expect(classifySourceAuthority('https://pib.gov.in/PressRelease.aspx', false)).toBe('snippet-only');
   });
 });

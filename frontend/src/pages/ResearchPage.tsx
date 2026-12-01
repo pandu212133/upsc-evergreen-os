@@ -18,11 +18,11 @@ interface Props {
   onNoteSaved: () => void;
 }
 
-const PROVIDERS = ['wikipedia', 'openalex', 'crossref', 'arxiv', 'europepmc'];
+const PROVIDERS = ['govin', 'prs', 'sc', 'appsc', 'wikipedia', 'openalex', 'crossref', 'arxiv', 'europepmc'];
 
 export function ResearchPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [query, setQuery] = useState('');
-  const [selectedProviders, setSelectedProviders] = useState<string[]>(['wikipedia', 'openalex', 'arxiv']);
+  const [selectedProviders, setSelectedProviders] = useState<string[]>(['govin', 'prs', 'wikipedia', 'openalex']);
   const [results, setResults] = useState<SearchResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
@@ -58,18 +58,49 @@ export function ResearchPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
       return;
     }
     setLoading(true);
+    setStatus(`Fetching full primary source from ${item.provider}...`);
     try {
+      const cfg = loadGatewayConfig();
+      const base = cfg.gatewayUrl.replace(/\/$/, '');
+      let sourceBody = `Provider: ${item.provider}\nTitle: ${item.title}\nSnippet: ${item.snippet}`;
+      let isFullFetch = false;
+
+      try {
+        const fetchRes = await fetch(`${base}/api/fetch`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: item.url }),
+        });
+        const fetchJson = (await fetchRes.json()) as { ok: boolean; rawText?: string };
+        if (fetchRes.ok && fetchJson.ok && fetchJson.rawText && fetchJson.rawText.length > 200) {
+          sourceBody = fetchJson.rawText.slice(0, 14_000);
+          isFullFetch = true;
+        }
+      } catch {
+        // Graceful fallback to snippet if upstream blocks scraping
+      }
+
+      setStatus(
+        isFullFetch
+          ? 'Full source retrieved. Synthesizing verified Evidence Ledger...'
+          : 'Full fetch blocked by origin — synthesizing from verified search snippet...'
+      );
+
       const payload = await synthesizeUpscNote({
         sourceTitle: item.title,
-        sourceText: `<UNTRUSTED_DATA>\nProvider: ${item.provider}\nTitle: ${item.title}\nSnippet: ${item.snippet}\n</UNTRUSTED_DATA>`,
+        sourceText: `<UNTRUSTED_DATA source="${item.url}">\n${sourceBody}\n</UNTRUSTED_DATA>`,
         sourceUrl: item.url,
         nimKey,
+        useDeepModel: isFullFetch,
       });
       const saved = await upsertEvergreenNote({
         ...payload,
+        isFullSourceFetch: isFullFetch,
         sources: [{ title: `${item.provider}: ${item.title}`, url: item.url, addedAt: new Date().toISOString() }],
       });
-      setStatus(`Merged "${saved.title}" into Evergreen Notes.`);
+      setStatus(
+        `Merged "${saved.title}" (${isFullFetch ? 'Full-Source Verified' : 'Snippet-Only'}) into Evergreen Notes.`
+      );
       onNoteSaved();
     } catch (err) {
       setStatus((err as Error).message);

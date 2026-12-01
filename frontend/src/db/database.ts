@@ -44,6 +44,18 @@ export interface MainsFramework {
   modelAnswer150: string;
 }
 
+export type ClaimVerificationStatus = 'verified-primary' | 'verified-secondary' | 'snippet-only';
+
+export interface ClaimRecord {
+  id: string;
+  noteId: string;
+  statement: string;
+  sourceTitle: string;
+  sourceUrl: string;
+  publishedDate: string;
+  verificationStatus: ClaimVerificationStatus;
+}
+
 export interface SourceLink {
   title: string;
   url: string;
@@ -61,6 +73,7 @@ export interface EvergreenNote {
   mainsFramework: MainsFramework;
   valueAdd: string[];
   sources: SourceLink[];
+  claims?: ClaimRecord[];
   interlinks: string[];
   syllabusNodeIds?: string[];
   examLens?: ExamTrack;
@@ -96,6 +109,7 @@ class UpscEvergreenDb extends Dexie {
   attempts!: Table<McqAttempt, string>;
   pyqs!: Table<PyqRecord, string>;
   processingJobs!: Table<DocumentJob, string>;
+  claims!: Table<ClaimRecord, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -121,6 +135,14 @@ class UpscEvergreenDb extends Dexie {
       pyqs: 'id, type, year, syllabusNodeId',
       processingJobs: 'id, status, updatedAt',
     });
+    this.version(5).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
+      processingJobs: 'id, status, updatedAt',
+      claims: 'id, noteId, verificationStatus',
+    });
   }
 }
 
@@ -143,7 +165,27 @@ export function computeInterlinks(target: EvergreenNote, allNotes: EvergreenNote
  * Merges new synthesized content into an existing Evergreen Note (if matching title/topic)
  * or creates a new note with deduplicated facts, arguments, and sources.
  */
-export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | 'createdAt' | 'updatedAt' | 'nextReviewAt' | 'reviewIntervalDays' | 'revisionCount' | 'interlinks'>): Promise<EvergreenNote> {
+export function classifySourceAuthority(url: string, isFullFetch = true): ClaimVerificationStatus {
+  if (!isFullFetch) return 'snippet-only';
+  const lower = url.toLowerCase();
+  if (
+    lower.includes('.gov.in') ||
+    lower.includes('.nic.in') ||
+    lower.includes('rbi.org.in') ||
+    lower.includes('prsindia.org') ||
+    lower.includes('un.org')
+  ) {
+    return 'verified-primary';
+  }
+  return 'verified-secondary';
+}
+
+export async function upsertEvergreenNote(
+  incoming: Omit<
+    EvergreenNote,
+    'id' | 'createdAt' | 'updatedAt' | 'nextReviewAt' | 'reviewIntervalDays' | 'revisionCount' | 'interlinks'
+  > & { isFullSourceFetch?: boolean }
+): Promise<EvergreenNote> {
   const all = await db.notes.toArray();
   const dedup = (arr?: string[]) =>
     Array.from(
@@ -213,7 +255,35 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     }
   };
 
+  const buildClaims = (noteId: string): ClaimRecord[] => {
+    const primarySource = safeSources[0] || {
+      title: safeTitle,
+      url: 'local://study-material',
+      addedAt: now,
+    };
+    const status = classifySourceAuthority(
+      primarySource.url,
+      incoming.isFullSourceFetch !== false
+    );
+    return [...safePrelims, ...safeMains.dataAndCases].map((stmt, idx) => ({
+      id: `clm-${noteId}-${idx}-${Math.abs(stmt.length * 31)}`,
+      noteId,
+      statement: stmt,
+      sourceTitle: primarySource.title,
+      sourceUrl: primarySource.url,
+      publishedDate: now.slice(0, 10),
+      verificationStatus: status,
+    }));
+  };
+
   if (existing) {
+    const newClaims = buildClaims(existing.id);
+    const mergedClaims = [
+      ...(existing.claims || []),
+      ...newClaims.filter(
+        (nc) => !(existing.claims || []).some((ec) => ec.statement === nc.statement)
+      ),
+    ];
     const updated: EvergreenNote = {
       ...existing,
       prelimsFacts: dedup([...(existing.prelimsFacts || []), ...safePrelims]),
@@ -231,6 +301,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
         ...(existing.sources || []),
         ...safeSources.filter((s) => !(existing.sources || []).some((e) => e.url === s.url)),
       ],
+      claims: mergedClaims,
       seedKeywords: dedup([...(existing.seedKeywords || []), ...safeSeeds]),
       syllabusNodeIds: dedup([...(existing.syllabusNodeIds || []), ...autoNodeIds]),
       examLens: existing.examLens || autoLens,
@@ -239,13 +310,16 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     };
     updated.interlinks = computeInterlinks(updated, all);
     await db.notes.put(updated);
+    if (mergedClaims.length > 0) await db.claims.bulkPut(mergedClaims);
     await syncBidirectionalLinks(updated);
     return updated;
   }
 
   const tomorrow = new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString();
+  const noteId = `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const initialClaims = buildClaims(noteId);
   const created: EvergreenNote = {
-    id: `note-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: noteId,
     title: safeTitle,
     gsPaper: incoming.gsPaper || 'Prelims',
     syllabusTopic: incoming.syllabusTopic || 'Current Affairs & Policy',
@@ -255,6 +329,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     mainsFramework: safeMains,
     valueAdd: safeValueAdd,
     sources: safeSources,
+    claims: initialClaims,
     interlinks: [],
     syllabusNodeIds: autoNodeIds,
     examLens: autoLens,
@@ -267,6 +342,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
   };
   created.interlinks = computeInterlinks(created, all);
   await db.notes.put(created);
+  if (initialClaims.length > 0) await db.claims.bulkPut(initialClaims);
   await syncBidirectionalLinks(created);
   return created;
 }

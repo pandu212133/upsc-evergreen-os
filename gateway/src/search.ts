@@ -116,10 +116,64 @@ export async function searchEuropePmc(query: string): Promise<SearchResultItem[]
     }));
 }
 
+async function searchGoogleSiteRss(
+  query: string,
+  sites: string[],
+  providerLabel: string
+): Promise<SearchResultItem[]> {
+  const siteFilter = sites.map((s) => `site:${s}`).join('+OR+');
+  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(query)}+(${siteFilter})&hl=en-IN&gl=IN&ceid=IN:en`;
+  const res = await fetch(url, {
+    signal: AbortSignal.timeout(7000),
+    headers: { 'User-Agent': 'UPSC-Evergreen-OS/1.0' },
+  });
+  if (!res.ok) return [];
+  const xml = await res.text();
+  const items = xml.match(/<item>[\s\S]*?<\/item>/gi) || [];
+  return items.slice(0, 5).map((block) => {
+    const title = decodeHtmlEntities((block.match(/<title>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/<!\[CDATA\[|\]\]>/g, '')).trim();
+    const link = decodeHtmlEntities((block.match(/<link>([\s\S]*?)<\/link>/i)?.[1] || '')).trim();
+    const pubDate = (block.match(/<pubDate>([\s\S]*?)<\/pubDate>/i)?.[1] || '').trim();
+    const desc = decodeHtmlEntities(
+      (block.match(/<description>([\s\S]*?)<\/description>/i)?.[1] || '')
+        .replace(/<!\[CDATA\[|\]\]>/g, '')
+        .replace(/<[^>]+>/g, ' ')
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 260);
+    return {
+      provider: providerLabel,
+      title,
+      snippet: desc || title,
+      url: link,
+      publishedAt: pubDate || undefined,
+    };
+  });
+}
+
 export async function runPublicSearch(query: string, providers: string[]): Promise<SearchResultItem[]> {
-  const active = providers.length > 0 ? providers : ['wikipedia', 'openalex', 'crossref', 'arxiv', 'europepmc'];
+  const active = providers.length > 0 ? providers : ['govin', 'prs', 'wikipedia', 'openalex'];
   const tasks: Promise<SearchResultItem[]>[] = [];
 
+  if (active.includes('govin')) {
+    tasks.push(
+      searchGoogleSiteRss(
+        query,
+        ['pib.gov.in', 'rbi.org.in', 'niti.gov.in', 'mea.gov.in', 'moef.gov.in', 'isro.gov.in'],
+        'Govt of India (PIB/RBI/NITI)'
+      )
+    );
+  }
+  if (active.includes('prs')) {
+    tasks.push(searchGoogleSiteRss(query, ['prsindia.org', 'indiacode.nic.in'], 'PRS / India Code'));
+  }
+  if (active.includes('sc')) {
+    tasks.push(searchGoogleSiteRss(query, ['sci.gov.in', 'livelaw.in'], 'Supreme Court / Law'));
+  }
+  if (active.includes('appsc')) {
+    tasks.push(searchGoogleSiteRss(query, ['ap.gov.in', 'thehindu.com'], 'Andhra Pradesh / Policy'));
+  }
   if (active.includes('wikipedia')) tasks.push(searchWikipedia(query));
   if (active.includes('openalex')) tasks.push(searchOpenAlex(query));
   if (active.includes('crossref')) tasks.push(searchCrossref(query));
