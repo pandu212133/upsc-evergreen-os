@@ -1,14 +1,17 @@
-import { BookOpen, Download, Layers, Share2, Trash2 } from 'lucide-react';
+import { BookOpen, Download, History, Layers, Share2, Trash2, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   computeSubjectMastery,
   db,
+  getAllOfficialPyqs,
+  importOfficialPyqsJson,
   recordMcqAttempt,
   type ConfidenceLevel,
   type EvergreenNote,
   type GsPaper,
   type McqAttempt,
 } from '../db/database';
+import { DIRECTIVE_GUIDE, findRelatedPyqs, type PyqRecord } from '../db/pyqs';
 import { OFFICIAL_SYLLABUS, type ExamTrack } from '../db/syllabus';
 import { exportNotesToA4Pdf, shareToAppleNotes } from '../engines/exportEngine';
 
@@ -17,7 +20,9 @@ const PAPERS: Array<GsPaper | 'ALL'> = ['ALL', 'GS-I', 'GS-II', 'GS-III', 'GS-IV
 export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number; examTrack: ExamTrack }) {
   const [notes, setNotes] = useState<EvergreenNote[]>([]);
   const [attempts, setAttempts] = useState<McqAttempt[]>([]);
-  const [viewMode, setViewMode] = useState<'notes' | 'syllabus'>('notes');
+  const [pyqs, setPyqs] = useState<PyqRecord[]>([]);
+  const [viewMode, setViewMode] = useState<'notes' | 'syllabus' | 'pyqs'>('notes');
+  const [pyqFilter, setPyqFilter] = useState<'ALL' | 'UPSC_PRELIMS' | 'UPSC_MAINS'>('ALL');
   const [filter, setFilter] = useState<GsPaper | 'ALL'>('ALL');
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [search, setSearch] = useState('');
@@ -31,6 +36,7 @@ export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number;
   useEffect(() => {
     db.notes.orderBy('updatedAt').reverse().toArray().then(setNotes);
     db.attempts.toArray().then(setAttempts);
+    getAllOfficialPyqs().then(setPyqs);
   }, [refreshSignal]);
 
   const filtered = notes.filter((n) => {
@@ -111,6 +117,12 @@ export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number;
             >
               <Layers size={15} /> Syllabus Tree
             </button>
+            <button
+              className={viewMode === 'pyqs' ? 'btn-primary' : 'btn-secondary'}
+              onClick={() => setViewMode('pyqs')}
+            >
+              <History size={15} /> Official PYQs
+            </button>
             {filtered.length > 0 && (
               <button
                 className="btn-secondary"
@@ -162,7 +174,117 @@ export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number;
         </div>
       )}
 
-      {viewMode === 'syllabus' ? (
+      {viewMode === 'pyqs' ? (
+        <div>
+          <div className="card">
+            <div className="card-header">
+              <div>
+                <h3 style={{ margin: 0 }}>Verified Official PYQ Bank ({pyqs.length})</h3>
+                <p className="muted" style={{ margin: '4px 0 0' }}>
+                  Strictly official UPSC/APPSC questions—never mixed with AI-generated MCQs.
+                </p>
+              </div>
+              <label className="btn-secondary" style={{ cursor: 'pointer' }}>
+                <Upload size={15} /> Import PYQ JSON
+                <input
+                  type="file"
+                  accept=".json"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    try {
+                      const count = await importOfficialPyqsJson(await f.text());
+                      setPyqs(await getAllOfficialPyqs());
+                      setStatus(`Imported ${count} official PYQs.`);
+                    } catch (err) {
+                      setStatus((err as Error).message);
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <div className="pill-row" style={{ marginBottom: 0 }}>
+              {(['ALL', 'UPSC_PRELIMS', 'UPSC_MAINS'] as const).map((t) => (
+                <button
+                  key={t}
+                  className={`filter-pill ${pyqFilter === t ? 'active' : ''}`}
+                  onClick={() => setPyqFilter(t)}
+                >
+                  {t === 'ALL' ? 'All Official' : t === 'UPSC_PRELIMS' ? 'Prelims' : 'Mains'}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {pyqs
+            .filter((p) => pyqFilter === 'ALL' || p.type === pyqFilter)
+            .map((p) => {
+              const picked = mcqAnswers[p.id];
+              return (
+                <div key={p.id} className="card">
+                  <div className="card-header">
+                    <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                      <span className="badge">{p.year}</span>
+                      <span className="badge success">{p.paper}</span>
+                      {p.directive && <span className="badge warning">Directive: {p.directive}</span>}
+                    </div>
+                  </div>
+                  <div style={{ fontWeight: 600, marginBottom: 8 }}>{p.question}</div>
+
+                  {p.options && p.answerIndex !== undefined ? (
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      {p.options.map((opt, oi) => (
+                        <button
+                          key={oi}
+                          className="btn-secondary"
+                          style={{
+                            justifyContent: 'flex-start',
+                            textAlign: 'left',
+                            borderColor:
+                              picked === oi
+                                ? oi === p.answerIndex
+                                  ? 'var(--success)'
+                                  : 'var(--danger)'
+                                : 'var(--border)',
+                          }}
+                          onClick={async () => {
+                            setMcqAnswers((prev) => ({ ...prev, [p.id]: oi }));
+                            const att = await recordMcqAttempt({
+                              noteId: p.id,
+                              question: p.question,
+                              selectedIndex: oi,
+                              correctIndex: p.answerIndex!,
+                              confidence,
+                            });
+                            setAttempts((prev) => [...prev, att]);
+                          }}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                      {picked !== undefined && (
+                        <div style={{ padding: 10, borderRadius: 10, background: 'var(--surface-2)', fontSize: '0.84rem' }}>
+                          <div><strong>Official Key Note:</strong> {p.officialKeyNote}</div>
+                          {p.distractorTrap && <div className="muted" style={{ marginTop: 4 }}>{p.distractorTrap}</div>}
+                        </div>
+                      )}
+                    </div>
+                  ) : (
+                    <div style={{ padding: 10, borderRadius: 10, background: 'var(--surface-2)', fontSize: '0.84rem' }}>
+                      {p.directive && (
+                        <div style={{ marginBottom: 4 }}>
+                          <strong>Examiner Demand ({p.directive}):</strong> {DIRECTIVE_GUIDE[p.directive]}
+                        </div>
+                      )}
+                      <div><strong>Answer Framework Key:</strong> {p.officialKeyNote}</div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+        </div>
+      ) : viewMode === 'syllabus' ? (
         <div className="grid-2">
           {masteryList.map((m) => {
             const subjectNodes = OFFICIAL_SYLLABUS.filter(
@@ -415,6 +537,36 @@ export function NotesPage({ refreshSignal, examTrack }: { refreshSignal: number;
                   })}
                 </div>
               )}
+
+              {(() => {
+                const relatedPyqs = findRelatedPyqs(
+                  `${activeNote.title} ${activeNote.seedKeywords.join(' ')}`,
+                  activeNote.syllabusNodeIds || [],
+                  pyqs
+                );
+                if (relatedPyqs.length === 0) return null;
+                return (
+                  <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+                    <div className="muted" style={{ fontSize: '0.8rem', fontWeight: 600, marginBottom: 6 }}>
+                      Related Official UPSC PYQs ({relatedPyqs.length}):
+                    </div>
+                    {relatedPyqs.slice(0, 2).map((rp) => (
+                      <div
+                        key={rp.id}
+                        style={{
+                          padding: 8,
+                          borderRadius: 8,
+                          background: 'var(--surface-2)',
+                          fontSize: '0.82rem',
+                          marginBottom: 6,
+                        }}
+                      >
+                        <strong>[{rp.year} {rp.paper}]</strong> {rp.question}
+                      </div>
+                    ))}
+                  </div>
+                );
+              })()}
 
               {activeNote.interlinks.length > 0 && (
                 <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>

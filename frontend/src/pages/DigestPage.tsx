@@ -1,6 +1,7 @@
 import { RefreshCw, Sparkles, ExternalLink } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { db, upsertEvergreenNote, type DigestCluster, type GsPaper } from '../db/database';
+import { db, getAllOfficialPyqs, upsertEvergreenNote, type DigestCluster, type GsPaper } from '../db/database';
+import { findRelatedPyqs, type PyqRecord } from '../db/pyqs';
 import { synthesizeUpscNote } from '../engines/aiEngine';
 import { loadGatewayConfig } from '../engines/vault';
 
@@ -14,6 +15,7 @@ const PAPERS: Array<GsPaper | 'ALL'> = ['ALL', 'GS-I', 'GS-II', 'GS-III', 'GS-IV
 
 export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [clusters, setClusters] = useState<DigestCluster[]>([]);
+  const [pyqs, setPyqs] = useState<PyqRecord[]>([]);
   const [filter, setFilter] = useState<GsPaper | 'ALL'>('ALL');
   const [syncedAt, setSyncedAt] = useState<string>('');
   const [loading, setLoading] = useState(false);
@@ -21,6 +23,7 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [message, setMessage] = useState<{ text: string; error?: boolean } | null>(null);
 
   useEffect(() => {
+    getAllOfficialPyqs().then(setPyqs);
     db.digest.toArray().then((cached) => {
       if (cached.length > 0) {
         setClusters(cached.sort((a, b) => b.relevanceScore - a.relevanceScore));
@@ -136,13 +139,22 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
         </div>
       )}
 
-      {visible.map((cluster) => (
+      {visible.map((cluster) => {
+        const relatedPyqs = findRelatedPyqs(
+          `${cluster.canonicalTitle} ${cluster.seedKeywords.join(' ')}`,
+          [],
+          pyqs
+        );
+        return (
         <div key={cluster.clusterId} className="card">
           <div className="card-header">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <span className="badge">{cluster.gsPaper}</span>
               <span className="badge success">Yield {cluster.relevanceScore}/10</span>
               <span className="badge warning">{cluster.syllabusTopic}</span>
+              {relatedPyqs.length > 0 && (
+                <span className="badge">Official PYQs: {relatedPyqs.length}</span>
+              )}
             </div>
             <button
               className="btn-primary"
@@ -155,6 +167,22 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
           </div>
 
           <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>{cluster.canonicalTitle}</h3>
+
+          {relatedPyqs.length > 0 && (
+            <div
+              style={{
+                padding: '8px 10px',
+                borderRadius: 10,
+                background: 'var(--accent-soft)',
+                fontSize: '0.82rem',
+                marginBottom: 10,
+              }}
+            >
+              <strong>Reverse PYQ Link ({relatedPyqs[0].year} {relatedPyqs[0].paper}):</strong>{' '}
+              {relatedPyqs[0].question.slice(0, 180)}
+              {relatedPyqs[0].question.length > 180 ? '...' : ''}
+            </div>
+          )}
 
           <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             {cluster.items.map((item) => (
@@ -191,7 +219,8 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
             ))}
           </div>
         </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

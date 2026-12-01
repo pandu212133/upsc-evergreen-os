@@ -1,4 +1,5 @@
 import Dexie, { type Table } from 'dexie';
+import { VERIFIED_PYQ_SEEDS, type PyqRecord } from './pyqs';
 import { matchSyllabusNodes, OFFICIAL_SYLLABUS, type ExamTrack } from './syllabus';
 
 export type GsPaper = 'GS-I' | 'GS-II' | 'GS-III' | 'GS-IV' | 'Prelims' | 'Essay';
@@ -81,6 +82,7 @@ class UpscEvergreenDb extends Dexie {
   notes!: Table<EvergreenNote, string>;
   digest!: Table<DigestCluster, string>;
   attempts!: Table<McqAttempt, string>;
+  pyqs!: Table<PyqRecord, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -92,6 +94,12 @@ class UpscEvergreenDb extends Dexie {
       notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
       digest: 'clusterId, gsPaper, relevanceScore',
       attempts: 'id, noteId, isCorrect, confidence, timestamp',
+    });
+    this.version(3).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
     });
   }
 }
@@ -241,6 +249,35 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
   await db.notes.put(created);
   await syncBidirectionalLinks(created);
   return created;
+}
+
+export async function getAllOfficialPyqs(): Promise<PyqRecord[]> {
+  const custom = await db.pyqs.toArray();
+  const map = new Map<string, PyqRecord>();
+  for (const p of VERIFIED_PYQ_SEEDS) map.set(p.id, p);
+  for (const p of custom) map.set(p.id, p);
+  return Array.from(map.values()).sort((a, b) => b.year - a.year);
+}
+
+export async function importOfficialPyqsJson(jsonText: string): Promise<number> {
+  const parsed = JSON.parse(jsonText) as unknown[];
+  if (!Array.isArray(parsed)) {
+    throw new Error('PYQ import must be a JSON array of official question records.');
+  }
+  const valid: PyqRecord[] = parsed.map((item, i) => {
+    const r = item as Partial<PyqRecord>;
+    if (!r.id || !r.question || !r.year || !r.type || !r.syllabusNodeId) {
+      throw new Error(`PYQ entry #${i + 1} missing required fields (id, type, year, syllabusNodeId, question).`);
+    }
+    return {
+      ...r,
+      conceptKeywords: Array.isArray(r.conceptKeywords) ? r.conceptKeywords : [],
+      officialKeyNote: r.officialKeyNote || '',
+      isOfficial: true,
+    } as PyqRecord;
+  });
+  await db.pyqs.bulkPut(valid);
+  return valid.length;
 }
 
 export async function recordMcqAttempt(params: {

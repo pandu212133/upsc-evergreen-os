@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { computeSubjectMastery, validateBackupPayload, type EvergreenNote, type McqAttempt } from '../db/database';
+import { findRelatedPyqs, VERIFIED_PYQ_SEEDS } from '../db/pyqs';
 import { matchSyllabusNodes } from '../db/syllabus';
 import { normalizeSynthesizedPayload } from './aiEngine';
 import { deduplicateConsecutiveLines, sanitizePdfText } from './exportEngine';
@@ -121,5 +122,15 @@ describe('PDF & Text Sanitization', () => {
     expect(polity!.accuracyPct).toBe(100);
     expect(polity!.coveredNodes).toBe(1);
     expect(polity!.masteryPct).toBeGreaterThan(50);
+  });
+
+  it('reverse-maps news/notes to verified official PYQs without fabricating questions', () => {
+    expect(VERIFIED_PYQ_SEEDS.every((p) => p.isOfficial === true)).toBe(true);
+    const related = findRelatedPyqs(
+      'Supreme Court observations on Governor assent to Bills under Article 200 and federalism',
+      ['gs2-polity-federalism']
+    );
+    expect(related.length).toBeGreaterThanOrEqual(1);
+    expect(related[0].id).toBe('pyq-mains-2023-governor');
   });
 });
