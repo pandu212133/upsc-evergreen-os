@@ -69,63 +69,76 @@ function toStringArray(val: unknown): string[] {
 }
 
 export function normalizeSynthesizedPayload(
-  raw: Partial<SynthesizedNotePayload> | undefined,
+  raw: Record<string, unknown> | Partial<SynthesizedNotePayload> | undefined,
   fallbackTitle: string
 ): SynthesizedNotePayload {
-  const safe = raw && typeof raw === 'object' ? raw : {};
-  const rawMains: Partial<MainsFramework> =
-    safe.mainsFramework && typeof safe.mainsFramework === 'object' ? safe.mainsFramework : {};
+  let safe: Record<string, unknown> = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  if (safe.note && typeof safe.note === 'object') {
+    safe = safe.note as Record<string, unknown>;
+  } else if (safe.result && typeof safe.result === 'object') {
+    safe = safe.result as Record<string, unknown>;
+  }
 
-  const gsPaper = VALID_PAPERS.includes(safe.gsPaper as GsPaper)
-    ? (safe.gsPaper as GsPaper)
-    : 'Prelims';
+  const rawMainsObj = safe.mainsFramework ?? safe.mains_framework ?? safe.mains ?? {};
+  const rawMains: Record<string, unknown> =
+    rawMainsObj && typeof rawMainsObj === 'object' ? (rawMainsObj as Record<string, unknown>) : {};
 
-  const mcqs: McqItem[] = Array.isArray(safe.mcqs)
-    ? safe.mcqs
+  const rawPaper = (safe.gsPaper ?? safe.gs_paper ?? 'Prelims') as GsPaper;
+  const gsPaper = VALID_PAPERS.includes(rawPaper) ? rawPaper : 'Prelims';
+
+  const rawMcqs = safe.mcqs ?? safe.prelims_mcqs ?? [];
+  const mcqs: McqItem[] = Array.isArray(rawMcqs)
+    ? rawMcqs
         .filter((m): m is McqItem => {
-          if (!m || typeof m !== 'object' || typeof m.question !== 'string' || !m.question.trim()) {
+          if (!m || typeof m !== 'object' || typeof (m as McqItem).question !== 'string' || !(m as McqItem).question.trim()) {
             return false;
           }
           const opts = toStringArray((m as McqItem).options);
-          const idx = (m as McqItem).answerIndex;
+          const idx = (m as McqItem).answerIndex ?? (m as unknown as { answer_index?: number }).answer_index;
           const exp = typeof (m as McqItem).explanation === 'string' ? (m as McqItem).explanation.trim() : '';
-          return opts.length >= 2 && Number.isInteger(idx) && idx >= 0 && idx < opts.length && exp.length >= 5;
+          return opts.length >= 2 && Number.isInteger(idx) && (idx as number) >= 0 && (idx as number) < opts.length && exp.length >= 5;
         })
         .map((m) => ({
           question: m.question.trim(),
           options: toStringArray(m.options),
-          answerIndex: m.answerIndex,
+          answerIndex: (m.answerIndex ?? (m as unknown as { answer_index: number }).answer_index),
           explanation: m.explanation.trim(),
         }))
     : [];
 
-  const prelimsFacts = toStringArray(safe.prelimsFacts);
-  const coreArguments = toStringArray(rawMains.coreArguments);
-  const modelAnswer150 = typeof rawMains.modelAnswer150 === 'string' ? rawMains.modelAnswer150.trim() : '';
+  const prelimsFacts = toStringArray(safe.prelimsFacts ?? safe.prelims_facts ?? safe.facts);
+  const coreArguments = toStringArray(rawMains.coreArguments ?? rawMains.core_arguments ?? rawMains.arguments ?? safe.coreArguments);
+  const rawModelAns = rawMains.modelAnswer150 ?? rawMains.model_answer_150 ?? rawMains.modelAnswer ?? '';
+  const modelAnswer150 = typeof rawModelAns === 'string' ? rawModelAns.trim() : '';
 
   if (prelimsFacts.length === 0 && coreArguments.length === 0 && !modelAnswer150) {
-    throw new Error('AI returned an empty note without Prelims facts or Mains arguments. Please retry.');
+    const keysSeen = Object.keys(safe).join(', ') || 'none';
+    throw new Error(`AI returned an empty note without Prelims facts or Mains arguments (keys: ${keysSeen}). Please retry or switch Fast/Deep model in Vault.`);
   }
 
+  const rawTitle = safe.title;
+  const rawTopic = safe.syllabusTopic ?? safe.syllabus_topic;
+  const rawIntro = rawMains.introHook ?? rawMains.intro_hook ?? '';
+
   return {
-    title: typeof safe.title === 'string' && safe.title.trim() ? safe.title.trim() : fallbackTitle.trim() || 'Untitled UPSC Note',
+    title: typeof rawTitle === 'string' && rawTitle.trim() ? rawTitle.trim() : fallbackTitle.trim() || 'Untitled UPSC Note',
     gsPaper,
     syllabusTopic:
-      typeof safe.syllabusTopic === 'string' && safe.syllabusTopic.trim()
-        ? safe.syllabusTopic.trim()
+      typeof rawTopic === 'string' && rawTopic.trim()
+        ? rawTopic.trim()
         : 'Current Affairs & Policy',
-    seedKeywords: toStringArray(safe.seedKeywords),
+    seedKeywords: toStringArray(safe.seedKeywords ?? safe.seed_keywords ?? safe.keywords),
     prelimsFacts,
     mcqs,
     mainsFramework: {
-      introHook: typeof rawMains.introHook === 'string' ? rawMains.introHook.trim() : '',
+      introHook: typeof rawIntro === 'string' ? rawIntro.trim() : '',
       coreArguments,
-      dataAndCases: toStringArray(rawMains.dataAndCases),
+      dataAndCases: toStringArray(rawMains.dataAndCases ?? rawMains.data_and_cases),
       challenges: toStringArray(rawMains.challenges),
-      wayForward: toStringArray(rawMains.wayForward),
+      wayForward: toStringArray(rawMains.wayForward ?? rawMains.way_forward),
       modelAnswer150,
     },
-    valueAdd: toStringArray(safe.valueAdd),
+    valueAdd: toStringArray(safe.valueAdd ?? safe.value_add),
   };
 }
 
@@ -174,7 +187,7 @@ Never invent statistics or citations not present in the source.`;
     body: JSON.stringify({
       model,
       expectJson: true,
-      maxTokens: 2600,
+      maxTokens: 4096,
       temperature: 0.2,
       messages: [
         { role: 'system', content: systemPrompt },

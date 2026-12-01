@@ -82,6 +82,23 @@ describe('PDF & Text Sanitization', () => {
     expect(normalized.mcqs[0].question).toBe('Valid Q');
 
     expect(() => normalizeSynthesizedPayload({}, 'Empty')).toThrow();
+
+    const snakeWrapped = normalizeSynthesizedPayload(
+      {
+        note: {
+          title: 'Monetary Policy Committee',
+          gs_paper: 'GS-III',
+          prelims_facts: ['Statutory body under RBI Act 1934'],
+          mains_framework: {
+            core_arguments: ['Balances inflation targeting with growth'],
+          },
+        },
+      },
+      'Fallback'
+    );
+    expect(snakeWrapped.gsPaper).toBe('GS-III');
+    expect(snakeWrapped.prelimsFacts).toEqual(['Statutory body under RBI Act 1934']);
+    expect(snakeWrapped.mainsFramework.coreArguments).toEqual(['Balances inflation targeting with growth']);
   });
 
   it('rejects corrupted backup payloads during schema validation', () => {
