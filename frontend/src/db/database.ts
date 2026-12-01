@@ -1,6 +1,17 @@
 import Dexie, { type Table } from 'dexie';
 import type { CoverageReport, DocumentChunk } from '../engines/extractor';
+import type { MainsEvaluationResult } from '../engines/mainsEngine';
 import type { MistakeCategory } from '../engines/prelimsEngine';
+
+export interface MainsAnswerRecord {
+  id: string;
+  question: string;
+  wordLimit: 150 | 250;
+  wordCount: number;
+  answerText: string;
+  evaluation: MainsEvaluationResult;
+  createdAt: string;
+}
 import { VERIFIED_PYQ_SEEDS, type PyqRecord } from './pyqs';
 import { matchSyllabusNodes, OFFICIAL_SYLLABUS, type ExamTrack } from './syllabus';
 
@@ -139,6 +150,7 @@ class UpscEvergreenDb extends Dexie {
   claims!: Table<ClaimRecord, string>;
   mistakes!: Table<MistakeRecord, string>;
   mockSessions!: Table<MockSessionRecord, string>;
+  mainsAnswers!: Table<MainsAnswerRecord, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -181,6 +193,17 @@ class UpscEvergreenDb extends Dexie {
       claims: 'id, noteId, verificationStatus',
       mistakes: 'id, category, remediated, createdAt',
       mockSessions: 'id, mode, completedAt',
+    });
+    this.version(7).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
+      processingJobs: 'id, status, updatedAt',
+      claims: 'id, noteId, verificationStatus',
+      mistakes: 'id, category, remediated, createdAt',
+      mockSessions: 'id, mode, completedAt',
+      mainsAnswers: 'id, wordLimit, createdAt',
     });
   }
 }

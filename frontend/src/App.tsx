@@ -112,7 +112,14 @@ export function App() {
             onNoteSaved={triggerRefresh}
           />
         )}
-        {tab === 'recall' && <RecallPage refreshSignal={refreshSignal} onImported={triggerRefresh} />}
+        {tab === 'recall' && (
+          <RecallPage
+            refreshSignal={refreshSignal}
+            onImported={triggerRefresh}
+            nimKey={nimKey}
+            onOpenVault={() => setTab('settings')}
+          />
+        )}
         {tab === 'settings' && (
           <SettingsPage
             nimKey={nimKey}

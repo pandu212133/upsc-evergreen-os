@@ -22,6 +22,7 @@ import {
   classifyMistake,
   scorePrelimsSession,
 } from './prelimsEngine';
+import { countWords, normalizeMainsEvaluation } from './mainsEngine';
 
 describe('PDF & Text Sanitization', () => {
   it('sanitizes rupee symbol and smart punctuation for crisp vector PDFs', () => {
@@ -206,5 +207,25 @@ describe('PDF & Text Sanitization', () => {
     expect(classifyMistake(false, 'guessed')).toBe('Knowledge Gap');
     expect(classifyMistake(true, 'guessed')).toBe('Lucky Guess');
     expect(classifyMistake(true, 'certain')).toBeNull();
+  });
+
+  it('clamps Mains 15-mark rubric breakdown and counts words accurately', () => {
+    expect(countWords('Cooperative federalism strengthens fiscal devolution.')).toBe(5);
+    const evalRes = normalizeMainsEvaluation({
+      breakdown: {
+        questionDemand: 5, // over max 2
+        introContext: 1,
+        coreArguments: 3,
+        multidimensional: 1.5,
+        factsEvidence: 1,
+        criticalBalance: 0.5,
+        structurePresentation: 1,
+        wayForwardConclusion: 1.5,
+      },
+      missingDimensions: ['Sarkaria Commission'],
+    });
+    expect(evalRes.breakdown.questionDemand).toBe(2);
+    expect(evalRes.totalScore).toBe(11.5);
+    expect(evalRes.missingDimensions).toEqual(['Sarkaria Commission']);
   });
 });

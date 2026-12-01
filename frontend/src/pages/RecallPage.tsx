@@ -1,4 +1,4 @@
-import { AlertTriangle, CheckCircle2, Clock, Download, FileText, Play, Upload } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, Clock, Download, FileText, FileUp, PenTool, Play, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   db,
@@ -7,9 +7,11 @@ import {
   importFullBackupJson,
   type ConfidenceLevel,
   type EvergreenNote,
+  type MainsAnswerRecord,
   type MistakeRecord,
   type MockSessionRecord,
 } from '../db/database';
+import { VERIFIED_PYQ_SEEDS } from '../db/pyqs';
 import {
   downloadBlob,
   exportNotesToA4Pdf,
@@ -17,6 +19,8 @@ import {
   exportNotesToDocx,
   notesToMarkdown,
 } from '../engines/exportEngine';
+import { extractFullDocument } from '../engines/extractor';
+import { countWords, evaluateMainsAnswer } from '../engines/mainsEngine';
 import {
   BUILTIN_CSAT_QUESTIONS,
   BUILTIN_TRAP_CARDS,
@@ -27,14 +31,31 @@ import {
   type SimulatorResponse,
 } from '../engines/prelimsEngine';
 
-type SubTab = 'recall' | 'mock' | 'mistakes' | 'export';
+type SubTab = 'recall' | 'mock' | 'mains' | 'mistakes' | 'export';
 
-export function RecallPage({ refreshSignal, onImported }: { refreshSignal: number; onImported: () => void }) {
+interface RecallProps {
+  refreshSignal: number;
+  onImported: () => void;
+  nimKey: string | null;
+  onOpenVault: () => void;
+}
+
+export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: RecallProps) {
   const [subTab, setSubTab] = useState<SubTab>('recall');
   const [notes, setNotes] = useState<EvergreenNote[]>([]);
   const [mistakes, setMistakes] = useState<MistakeRecord[]>([]);
   const [sessions, setSessions] = useState<MockSessionRecord[]>([]);
+  const [mainsHistory, setMainsHistory] = useState<MainsAnswerRecord[]>([]);
   const [status, setStatus] = useState<string | null>(null);
+
+  // Mains Answer Lab State
+  const [mainsQuestion, setMainsQuestion] = useState(
+    VERIFIED_PYQ_SEEDS.find((p) => p.type === 'UPSC_MAINS')?.question ||
+      'Discuss the role of cooperative federalism in India’s fiscal architecture.'
+  );
+  const [mainsWordLimit, setMainsWordLimit] = useState<150 | 250>(150);
+  const [mainsText, setMainsText] = useState('');
+  const [mainsBusy, setMainsBusy] = useState(false);
 
   // Timed Prelims Mock State
   const [mockMode, setMockMode] = useState<'gs' | 'pyq' | 'csat'>('gs');
@@ -50,6 +71,7 @@ export function RecallPage({ refreshSignal, onImported }: { refreshSignal: numbe
     db.notes.toArray().then(setNotes);
     db.mistakes.orderBy('createdAt').reverse().toArray().then(setMistakes);
     db.mockSessions.orderBy('completedAt').reverse().toArray().then(setSessions);
+    db.mainsAnswers.orderBy('createdAt').reverse().toArray().then(setMainsHistory);
   }, [refreshSignal]);
 
   useEffect(() => {
@@ -207,6 +229,12 @@ export function RecallPage({ refreshSignal, onImported }: { refreshSignal: numbe
             onClick={() => setSubTab('mock')}
           >
             Prelims &amp; CSAT Mock
+          </button>
+          <button
+            className={`filter-pill ${subTab === 'mains' ? 'active' : ''}`}
+            onClick={() => setSubTab('mains')}
+          >
+            <PenTool size={13} /> Mains Lab ({mainsHistory.length})
           </button>
           <button
             className={`filter-pill ${subTab === 'mistakes' ? 'active' : ''}`}
@@ -400,6 +428,139 @@ export function RecallPage({ refreshSignal, onImported }: { refreshSignal: numbe
               </button>
             </div>
           )}
+        </div>
+      )}
+
+      {subTab === 'mains' && (
+        <div>
+          <div className="card">
+            <h3 style={{ margin: '0 0 6px' }}>Mains Answer Writing &amp; 15-Mark Evaluator</h3>
+            <p className="muted" style={{ margin: '0 0 10px', fontSize: '0.82rem' }}>
+              Note: AI rubric scores (/15) are training estimates for structured feedback, not official UPSC marking.
+            </p>
+            <div className="pill-row">
+              <button
+                className={`filter-pill ${mainsWordLimit === 150 ? 'active' : ''}`}
+                onClick={() => setMainsWordLimit(150)}
+              >
+                150 Words (10 Marks / 7 min)
+              </button>
+              <button
+                className={`filter-pill ${mainsWordLimit === 250 ? 'active' : ''}`}
+                onClick={() => setMainsWordLimit(250)}
+              >
+                250 Words (15 Marks / 11 min)
+              </button>
+            </div>
+            <textarea
+              rows={2}
+              value={mainsQuestion}
+              onChange={(e) => setMainsQuestion(e.target.value)}
+              placeholder="Enter Mains / Ethics / Essay question..."
+              style={{ marginBottom: 8 }}
+            />
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
+              <span className="muted" style={{ fontSize: '0.8rem' }}>
+                Words: <strong>{countWords(mainsText)}</strong> / {mainsWordLimit}
+              </span>
+              <label className="btn-secondary" style={{ padding: '5px 10px', fontSize: '0.78rem', cursor: 'pointer' }}>
+                <FileUp size={13} /> Handwriting OCR Upload
+                <input
+                  type="file"
+                  accept="image/*,.pdf"
+                  style={{ display: 'none' }}
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (!f) return;
+                    setMainsBusy(true);
+                    setStatus('Running OCR on handwritten answer...');
+                    try {
+                      const res = await extractFullDocument(f, (m) => setStatus(m));
+                      setMainsText(res.fullText);
+                      setStatus('OCR complete — review/correct any text before evaluating.');
+                    } catch (err) {
+                      setStatus((err as Error).message);
+                    } finally {
+                      setMainsBusy(false);
+                    }
+                  }}
+                />
+              </label>
+            </div>
+            <textarea
+              rows={8}
+              value={mainsText}
+              onChange={(e) => setMainsText(e.target.value)}
+              placeholder="Write your structured Intro -> Core Dimensions -> Data/Cases -> Way Forward -> Conclusion..."
+              style={{ marginBottom: 10 }}
+            />
+            <button
+              className="btn-primary"
+              disabled={mainsBusy || countWords(mainsText) < 20}
+              onClick={async () => {
+                if (!nimKey) {
+                  onOpenVault();
+                  return;
+                }
+                setMainsBusy(true);
+                setStatus('Evaluating answer against 15-mark UPSC rubric...');
+                try {
+                  const evaluation = await evaluateMainsAnswer({
+                    question: mainsQuestion,
+                    answerText: mainsText,
+                    wordLimit: mainsWordLimit,
+                    nimKey,
+                  });
+                  const rec: MainsAnswerRecord = {
+                    id: `mains-${Date.now()}`,
+                    question: mainsQuestion,
+                    wordLimit: mainsWordLimit,
+                    wordCount: countWords(mainsText),
+                    answerText: mainsText,
+                    evaluation,
+                    createdAt: new Date().toISOString(),
+                  };
+                  await db.mainsAnswers.put(rec);
+                  setMainsHistory((prev) => [rec, ...prev]);
+                  setStatus(`Evaluated: ${evaluation.totalScore}/15.`);
+                } catch (err) {
+                  setStatus((err as Error).message);
+                } finally {
+                  setMainsBusy(false);
+                }
+              }}
+            >
+              {mainsBusy ? 'Evaluating...' : 'Evaluate Answer (/15)'}
+            </button>
+          </div>
+
+          {mainsHistory.map((h) => (
+            <div key={h.id} className="card">
+              <div className="card-header">
+                <span className="badge success">Score: {h.evaluation.totalScore}/15</span>
+                <span className="muted" style={{ fontSize: '0.78rem' }}>
+                  {h.wordCount} words • {h.createdAt.slice(0, 10)}
+                </span>
+              </div>
+              <div style={{ fontWeight: 600, marginBottom: 6 }}>{h.question}</div>
+              <div className="muted" style={{ fontSize: '0.82rem', marginBottom: 6 }}>
+                Demand: {h.evaluation.breakdown.questionDemand}/2 • Intro: {h.evaluation.breakdown.introContext}/1 •
+                Core: {h.evaluation.breakdown.coreArguments}/4 • Multidim: {h.evaluation.breakdown.multidimensional}/2 •
+                Facts: {h.evaluation.breakdown.factsEvidence}/2 • Balance: {h.evaluation.breakdown.criticalBalance}/1 •
+                Structure: {h.evaluation.breakdown.structurePresentation}/1 • Way Forward: {h.evaluation.breakdown.wayForwardConclusion}/2
+              </div>
+              {h.evaluation.missingDimensions.length > 0 && (
+                <div style={{ fontSize: '0.84rem' }}>
+                  <strong>Missing Dimensions:</strong> {h.evaluation.missingDimensions.join(' | ')}
+                </div>
+              )}
+              {h.evaluation.actionableImprovements.length > 0 && (
+                <div style={{ fontSize: '0.84rem', marginTop: 4, color: 'var(--accent)' }}>
+                  <strong>Next Rewrite Focus:</strong> {h.evaluation.actionableImprovements.join(' | ')}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
 
