@@ -1,5 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type { CoverageReport, DocumentChunk } from '../engines/extractor';
+import { createInitialFlashcard, type FlashcardRecord } from '../engines/fsrsEngine';
 import type { MainsEvaluationResult } from '../engines/mainsEngine';
 import type { MistakeCategory } from '../engines/prelimsEngine';
 
@@ -151,6 +152,7 @@ class UpscEvergreenDb extends Dexie {
   mistakes!: Table<MistakeRecord, string>;
   mockSessions!: Table<MockSessionRecord, string>;
   mainsAnswers!: Table<MainsAnswerRecord, string>;
+  flashcards!: Table<FlashcardRecord, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -204,6 +206,18 @@ class UpscEvergreenDb extends Dexie {
       mistakes: 'id, category, remediated, createdAt',
       mockSessions: 'id, mode, completedAt',
       mainsAnswers: 'id, wordLimit, createdAt',
+    });
+    this.version(8).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
+      processingJobs: 'id, status, updatedAt',
+      claims: 'id, noteId, verificationStatus',
+      mistakes: 'id, category, remediated, createdAt',
+      mockSessions: 'id, mode, completedAt',
+      mainsAnswers: 'id, wordLimit, createdAt',
+      flashcards: 'id, noteId, subject, dueAt',
     });
   }
 }
@@ -373,6 +387,7 @@ export async function upsertEvergreenNote(
     updated.interlinks = computeInterlinks(updated, all);
     await db.notes.put(updated);
     if (mergedClaims.length > 0) await db.claims.bulkPut(mergedClaims);
+    await syncFlashcardsForNote(updated);
     await syncBidirectionalLinks(updated);
     return updated;
   }
@@ -405,8 +420,50 @@ export async function upsertEvergreenNote(
   created.interlinks = computeInterlinks(created, all);
   await db.notes.put(created);
   if (initialClaims.length > 0) await db.claims.bulkPut(initialClaims);
+  await syncFlashcardsForNote(created);
   await syncBidirectionalLinks(created);
   return created;
+}
+
+export async function syncFlashcardsForNote(note: EvergreenNote): Promise<number> {
+  const existing = await db.flashcards.where('noteId').equals(note.id).toArray();
+  const existingBacks = new Set(existing.map((c) => c.back));
+  const candidates: Array<{ front: string; back: string }> = [
+    ...(note.prelimsFacts || []).map((f, i) => ({
+      front: `${note.title} (${note.gsPaper}) — Key Prelims Fact #${i + 1}?`,
+      back: f,
+    })),
+    ...(note.mainsFramework?.dataAndCases || []).map((d, i) => ({
+      front: `${note.title} — Committee / Data / SC Case #${i + 1}?`,
+      back: d,
+    })),
+  ];
+
+  const toAdd = candidates
+    .filter((c) => c.back && !existingBacks.has(c.back))
+    .map((c, idx) =>
+      createInitialFlashcard({
+        id: `fc-${note.id}-${existing.length + idx}-${Math.abs(c.back.length * 17)}`,
+        noteId: note.id,
+        subject: `${note.gsPaper} · ${note.syllabusTopic}`,
+        front: c.front,
+        back: c.back,
+      })
+    );
+
+  if (toAdd.length > 0) {
+    await db.flashcards.bulkPut(toAdd);
+  }
+  return toAdd.length;
+}
+
+export async function syncAllNoteFlashcards(): Promise<number> {
+  const notes = await db.notes.toArray();
+  let added = 0;
+  for (const n of notes) {
+    added += await syncFlashcardsForNote(n);
+  }
+  return added;
 }
 
 export async function getAllOfficialPyqs(): Promise<PyqRecord[]> {

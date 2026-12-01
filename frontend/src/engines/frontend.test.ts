@@ -23,6 +23,7 @@ import {
   scorePrelimsSession,
 } from './prelimsEngine';
 import { countWords, normalizeMainsEvaluation } from './mainsEngine';
+import { createInitialFlashcard, scheduleFsrsReview } from './fsrsEngine';
 
 describe('PDF & Text Sanitization', () => {
   it('sanitizes rupee symbol and smart punctuation for crisp vector PDFs', () => {
@@ -227,5 +228,26 @@ describe('PDF & Text Sanitization', () => {
     expect(evalRes.breakdown.questionDemand).toBe(2);
     expect(evalRes.totalScore).toBe(11.5);
     expect(evalRes.missingDimensions).toEqual(['Sarkaria Commission']);
+  });
+
+  it('schedules atomic flashcards with FSRS-style stability and difficulty updates', () => {
+    const now = Date.parse('2026-12-01T00:00:00Z');
+    const card = createInitialFlashcard({
+      id: 'fc-1',
+      noteId: 'n1',
+      subject: 'GS-II',
+      front: 'Which Article provides for the Finance Commission?',
+      back: 'Article 280',
+      nowMs: now,
+    });
+    const good = scheduleFsrsReview(card, 3, now);
+    expect(good.reps).toBe(1);
+    expect(good.stability).toBeGreaterThan(1);
+    expect(good.difficulty).toBeLessThan(5);
+
+    const again = scheduleFsrsReview(good, 1, now);
+    expect(again.lapses).toBe(1);
+    expect(again.stability).toBeLessThan(good.stability);
+    expect(again.difficulty).toBeGreaterThan(good.difficulty);
   });
 });

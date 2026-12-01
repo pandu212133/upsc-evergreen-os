@@ -1,10 +1,11 @@
-import { AlertTriangle, CheckCircle2, Clock, Download, FileText, FileUp, PenTool, Play, Upload } from 'lucide-react';
+import { AlertTriangle, Clock, Download, FileText, FileUp, PenTool, Play, RefreshCw, Upload } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   db,
   exportFullBackupJson,
   getAllOfficialPyqs,
   importFullBackupJson,
+  syncAllNoteFlashcards,
   type ConfidenceLevel,
   type EvergreenNote,
   type MainsAnswerRecord,
@@ -20,6 +21,7 @@ import {
   notesToMarkdown,
 } from '../engines/exportEngine';
 import { extractFullDocument } from '../engines/extractor';
+import { scheduleFsrsReview, type FlashcardRecord, type FsrsRating } from '../engines/fsrsEngine';
 import { countWords, evaluateMainsAnswer } from '../engines/mainsEngine';
 import {
   BUILTIN_CSAT_QUESTIONS,
@@ -46,6 +48,9 @@ export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: R
   const [mistakes, setMistakes] = useState<MistakeRecord[]>([]);
   const [sessions, setSessions] = useState<MockSessionRecord[]>([]);
   const [mainsHistory, setMainsHistory] = useState<MainsAnswerRecord[]>([]);
+  const [flashcards, setFlashcards] = useState<FlashcardRecord[]>([]);
+  const [revealedId, setRevealedId] = useState<string | null>(null);
+  const [reviewedCount, setReviewedCount] = useState(0);
   const [status, setStatus] = useState<string | null>(null);
 
   // Mains Answer Lab State
@@ -72,6 +77,7 @@ export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: R
     db.mistakes.orderBy('createdAt').reverse().toArray().then(setMistakes);
     db.mockSessions.orderBy('completedAt').reverse().toArray().then(setSessions);
     db.mainsAnswers.orderBy('createdAt').reverse().toArray().then(setMainsHistory);
+    db.flashcards.toArray().then(setFlashcards);
   }, [refreshSignal]);
 
   useEffect(() => {
@@ -89,20 +95,17 @@ export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: R
   }, [mockRunning, secondsLeft]);
 
   const nowIso = new Date().toISOString();
-  const dueNotes = notes.filter((n) => n.nextReviewAt <= nowIso);
+  const dueCards = flashcards.filter((c) => c.dueAt <= nowIso);
 
-  async function markRevised(note: EvergreenNote, confident: boolean) {
-    const nextInterval = confident ? Math.min(30, note.reviewIntervalDays * 2) : 1;
-    const nextReviewAt = new Date(Date.now() + nextInterval * 24 * 60 * 60 * 1000).toISOString();
-    await db.notes.update(note.id, {
-      reviewIntervalDays: nextInterval,
-      nextReviewAt,
-      revisionCount: note.revisionCount + 1,
-    });
-    setNotes((prev) =>
-      prev.map((n) => (n.id === note.id ? { ...n, reviewIntervalDays: nextInterval, nextReviewAt } : n))
+  async function handleRateCard(card: FlashcardRecord, rating: FsrsRating) {
+    const updated = scheduleFsrsReview(card, rating);
+    await db.flashcards.put(updated);
+    setFlashcards((prev) => prev.map((c) => (c.id === card.id ? updated : c)));
+    setRevealedId(null);
+    setReviewedCount((r) => r + 1);
+    setStatus(
+      `Scheduled next review for ${new Date(updated.dueAt).toLocaleDateString()} (Stability: ${updated.stability}d, Difficulty: ${updated.difficulty}/10).`
     );
-    setStatus(`Scheduled "${note.title}" for next review in ${nextInterval} day(s).`);
   }
 
   async function startMockSession() {
@@ -222,7 +225,7 @@ export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: R
             className={`filter-pill ${subTab === 'recall' ? 'active' : ''}`}
             onClick={() => setSubTab('recall')}
           >
-            Spaced Recall ({dueNotes.length})
+            FSRS Recall ({dueCards.length})
           </button>
           <button
             className={`filter-pill ${subTab === 'mock' ? 'active' : ''}`}
@@ -255,35 +258,82 @@ export function RecallPage({ refreshSignal, onImported, nimKey, onOpenVault }: R
 
       {subTab === 'recall' && (
         <>
-          {dueNotes.length === 0 ? (
+          <div className="card">
+            <div className="card-header" style={{ marginBottom: 0 }}>
+              <div>
+                <strong>FSRS Adaptive Recall</strong>
+                <div className="muted" style={{ fontSize: '0.8rem' }}>
+                  Due: {dueCards.length} / {flashcards.length} atomic cards • Reviewed this session: {reviewedCount}
+                </div>
+              </div>
+              <button
+                className="btn-secondary"
+                onClick={async () => {
+                  const added = await syncAllNoteFlashcards();
+                  setFlashcards(await db.flashcards.toArray());
+                  setStatus(`Generated ${added} new atomic flashcard(s) from Evergreen Notes.`);
+                }}
+              >
+                <RefreshCw size={14} /> Sync Cards
+              </button>
+            </div>
+          </div>
+
+          {dueCards.length === 0 ? (
             <div className="card">
               <p className="muted" style={{ margin: 0 }}>
-                All caught up for today! ({notes.length} total Evergreen Notes in your vault.)
+                All atomic concepts caught up for today! ({flashcards.length} total cards across {notes.length} Evergreen Notes.)
               </p>
             </div>
           ) : (
-            dueNotes.map((n) => (
-              <div key={n.id} className="card">
-                <div className="card-header">
-                  <span className="badge">{n.gsPaper}</span>
-                  <span className="muted" style={{ fontSize: '0.78rem' }}>
-                    Revisions: {n.revisionCount}
-                  </span>
+            (() => {
+              const card = dueCards[0];
+              const isRevealed = revealedId === card.id;
+              return (
+                <div className="card">
+                  <div className="card-header">
+                    <span className="badge">{card.subject}</span>
+                    <span className="muted" style={{ fontSize: '0.78rem' }}>
+                      1/{dueCards.length} • Stability {card.stability}d • Diff {card.difficulty}/10
+                    </span>
+                  </div>
+                  <h3 style={{ margin: '0 0 12px', fontSize: '1.05rem' }}>{card.front}</h3>
+                  {!isRevealed ? (
+                    <button className="btn-primary" onClick={() => setRevealedId(card.id)}>
+                      Reveal Answer
+                    </button>
+                  ) : (
+                    <>
+                      <div
+                        style={{
+                          padding: 12,
+                          borderRadius: 10,
+                          background: 'var(--surface-2)',
+                          marginBottom: 12,
+                          fontSize: '0.94rem',
+                        }}
+                      >
+                        {card.back}
+                      </div>
+                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+                        <button className="btn-danger" onClick={() => handleRateCard(card, 1)}>
+                          Again (6h)
+                        </button>
+                        <button className="btn-secondary" onClick={() => handleRateCard(card, 2)}>
+                          Hard
+                        </button>
+                        <button className="btn-primary" onClick={() => handleRateCard(card, 3)}>
+                          Good
+                        </button>
+                        <button className="btn-primary" onClick={() => handleRateCard(card, 4)}>
+                          Easy
+                        </button>
+                      </div>
+                    </>
+                  )}
                 </div>
-                <h3 style={{ margin: '0 0 8px' }}>{n.title}</h3>
-                <p className="muted" style={{ margin: '0 0 10px' }}>
-                  <strong>2-Min Mains Drill:</strong> {n.mainsFramework.introHook}
-                </p>
-                <div style={{ display: 'flex', gap: 8 }}>
-                  <button className="btn-primary" onClick={() => markRevised(n, true)}>
-                    <CheckCircle2 size={15} /> Recalled Easily (2x Interval)
-                  </button>
-                  <button className="btn-secondary" onClick={() => markRevised(n, false)}>
-                    Reset to 1 Day
-                  </button>
-                </div>
-              </div>
-            ))
+              );
+            })()
           )}
         </>
       )}
