@@ -1,7 +1,33 @@
 /**
- * Clean PDF & Image Extraction with multi-column reading order reconstruction,
- * structural PDF chrome filtering, and Tesseract.js OCR fallback.
+ * Full-PDF & Image Extraction Engine:
+ * - Processes 100% of pages (no silent 15-page or 3-page cap)
+ * - Per-page text extraction with automatic Tesseract.js OCR fallback on scanned pages
+ * - Multi-column reading order reconstruction & structural chrome filtering
+ * - Page-referenced chunking for complete AI synthesis & explicit coverage reporting
  */
+
+export interface PageExtractionResult {
+  pageNumber: number;
+  text: string;
+  method: 'text' | 'ocr' | 'failed';
+  error?: string;
+}
+
+export interface DocumentChunk {
+  index: number;
+  startPage: number;
+  endPage: number;
+  text: string;
+}
+
+export interface CoverageReport {
+  totalPages: number;
+  textPages: number;
+  ocrPages: number;
+  failedPages: number[];
+  totalChars: number;
+  coveragePct: number;
+}
 
 export function filterStructuralChrome(lines: string[]): string[] {
   return lines
@@ -21,9 +47,6 @@ interface PdfTextItem {
   transform: number[];
 }
 
-/**
- * Reconstructs reading order for 1- or 2-column PDFs by sorting x/y coordinates.
- */
 export function reconstructReadingOrder(items: PdfTextItem[], pageWidth: number): string {
   const midpoint = pageWidth / 2;
   const leftCol: Array<{ x: number; y: number; text: string }> = [];
@@ -53,10 +76,71 @@ export function reconstructReadingOrder(items: PdfTextItem[], pageWidth: number)
   return [...sortCol(leftCol), '\n', ...sortCol(rightCol)].join(' ');
 }
 
-export async function extractTextFromFile(
+export function chunkDocumentPages(
+  pages: PageExtractionResult[],
+  maxCharsPerChunk = 10_000
+): DocumentChunk[] {
+  const chunks: DocumentChunk[] = [];
+  let currentText = '';
+  let startPage = 1;
+  let endPage = 1;
+
+  for (const page of pages) {
+    if (page.method === 'failed' || !page.text.trim()) continue;
+    const labeled = `[Page ${page.pageNumber} (${page.method.toUpperCase()})]\n${page.text.trim()}\n\n`;
+
+    if (currentText.length > 0 && currentText.length + labeled.length > maxCharsPerChunk) {
+      chunks.push({
+        index: chunks.length,
+        startPage,
+        endPage,
+        text: currentText.trim(),
+      });
+      currentText = labeled;
+      startPage = page.pageNumber;
+      endPage = page.pageNumber;
+    } else {
+      if (currentText.length === 0) {
+        startPage = page.pageNumber;
+      }
+      currentText += labeled;
+      endPage = page.pageNumber;
+    }
+  }
+
+  if (currentText.trim().length > 0) {
+    chunks.push({
+      index: chunks.length,
+      startPage,
+      endPage,
+      text: currentText.trim(),
+    });
+  }
+
+  return chunks;
+}
+
+export function buildCoverageReport(pages: PageExtractionResult[]): CoverageReport {
+  const totalPages = pages.length;
+  const textPages = pages.filter((p) => p.method === 'text').length;
+  const ocrPages = pages.filter((p) => p.method === 'ocr').length;
+  const failedPages = pages.filter((p) => p.method === 'failed').map((p) => p.pageNumber);
+  const totalChars = pages.reduce((sum, p) => sum + p.text.length, 0);
+  const succeeded = textPages + ocrPages;
+  const coveragePct = totalPages > 0 ? Math.round((succeeded / totalPages) * 100) : 0;
+
+  return { totalPages, textPages, ocrPages, failedPages, totalChars, coveragePct };
+}
+
+export async function extractFullDocument(
   file: File,
   onProgress?: (status: string) => void
-): Promise<{ text: string; usedOcr: boolean }> {
+): Promise<{
+  pages: PageExtractionResult[];
+  chunks: DocumentChunk[];
+  coverage: CoverageReport;
+  fullText: string;
+}> {
   const isImage = file.type.startsWith('image/');
   if (isImage) {
     onProgress?.('Running Tesseract OCR on image...');
@@ -67,63 +151,88 @@ export async function extractTextFromFile(
     } = await worker.recognize(file);
     await worker.terminate();
     const cleaned = filterStructuralChrome(text.split('\n')).join('\n');
-    return { text: cleaned, usedOcr: true };
+    const pages: PageExtractionResult[] = [{ pageNumber: 1, text: cleaned, method: 'ocr' }];
+    return {
+      pages,
+      chunks: chunkDocumentPages(pages),
+      coverage: buildCoverageReport(pages),
+      fullText: cleaned,
+    };
   }
 
   if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
-    onProgress?.('Reading PDF pages...');
+    onProgress?.('Loading PDF document...');
     const pdfjsLib = await import('pdfjs-dist');
     pdfjsLib.GlobalWorkerOptions.workerSrc = `https://cdn.jsdelivr.net/npm/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
     const arrayBuffer = await file.arrayBuffer();
     const pdf = await pdfjsLib.getDocument({ data: arrayBuffer }).promise;
-    const maxPages = Math.min(pdf.numPages, 15);
-    const pageTexts: string[] = [];
+    const totalPages = pdf.numPages;
+    const pages: PageExtractionResult[] = [];
+    let ocrWorker: Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>> | null = null;
 
-    for (let i = 1; i <= maxPages; i++) {
-      onProgress?.(`Extracting page ${i} of ${maxPages}...`);
-      const page = await pdf.getPage(i);
-      const viewport = page.getViewport({ scale: 1 });
-      const content = await page.getTextContent();
-      const items = content.items as unknown as PdfTextItem[];
-      const ordered = reconstructReadingOrder(items, viewport.width);
-      pageTexts.push(ordered);
-    }
+    for (let i = 1; i <= totalPages; i++) {
+      onProgress?.(`Processing page ${i} of ${totalPages}...`);
+      try {
+        const page = await pdf.getPage(i);
+        const viewport = page.getViewport({ scale: 1 });
+        const content = await page.getTextContent();
+        const items = content.items as unknown as PdfTextItem[];
+        const ordered = filterStructuralChrome(reconstructReadingOrder(items, viewport.width).split('\n')).join('\n');
 
-    const combined = filterStructuralChrome(pageTexts.join('\n').split('\n')).join('\n');
-    if (combined.length >= 120) {
-      return { text: combined.slice(0, 35_000), usedOcr: false };
-    }
-
-    // OCR fallback for scanned PDFs
-    onProgress?.('Scanned PDF detected — running Tesseract OCR on first 3 pages...');
-    const ocrPages: string[] = [];
-    const { createWorker } = await import('tesseract.js');
-    const ocrWorker = await createWorker('eng');
-    const ocrLimit = Math.min(pdf.numPages, 3);
-    for (let i = 1; i <= ocrLimit; i++) {
-      onProgress?.(`OCR scanning page ${i} of ${ocrLimit}...`);
-      const page = await pdf.getPage(i);
-      const viewport = page.getViewport({ scale: 1.8 });
-      const canvas = document.createElement('canvas');
-      canvas.width = viewport.width;
-      canvas.height = viewport.height;
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        await page.render({ canvasContext: ctx, canvas, viewport }).promise;
-        const {
-          data: { text },
-        } = await ocrWorker.recognize(canvas);
-        ocrPages.push(text);
+        if (ordered.length >= 40) {
+          pages.push({ pageNumber: i, text: ordered, method: 'text' });
+        } else {
+          onProgress?.(`Scanned page ${i}/${totalPages} — running OCR...`);
+          if (!ocrWorker) {
+            const { createWorker } = await import('tesseract.js');
+            ocrWorker = await createWorker('eng');
+          }
+          const renderViewport = page.getViewport({ scale: 1.75 });
+          const canvas = document.createElement('canvas');
+          canvas.width = renderViewport.width;
+          canvas.height = renderViewport.height;
+          const ctx = canvas.getContext('2d');
+          if (ctx) {
+            await page.render({ canvasContext: ctx, canvas, viewport: renderViewport }).promise;
+            const {
+              data: { text },
+            } = await ocrWorker.recognize(canvas);
+            const ocrClean = filterStructuralChrome(text.split('\n')).join('\n');
+            pages.push({ pageNumber: i, text: ocrClean, method: 'ocr' });
+          } else {
+            pages.push({ pageNumber: i, text: ordered, method: 'failed', error: 'Canvas context unavailable' });
+          }
+        }
+      } catch (err) {
+        pages.push({
+          pageNumber: i,
+          text: '',
+          method: 'failed',
+          error: (err as Error).message,
+        });
       }
     }
-    await ocrWorker.terminate();
+
+    if (ocrWorker) {
+      await ocrWorker.terminate();
+    }
+
+    const chunks = chunkDocumentPages(pages);
     return {
-      text: filterStructuralChrome(ocrPages.join('\n').split('\n')).join('\n').slice(0, 35_000),
-      usedOcr: true,
+      pages,
+      chunks,
+      coverage: buildCoverageReport(pages),
+      fullText: pages.map((p) => `[Page ${p.pageNumber}]\n${p.text}`).join('\n\n'),
     };
   }
 
   // Plain text / Markdown
-  const plain = await file.text();
-  return { text: filterStructuralChrome(plain.split('\n')).join('\n').slice(0, 35_000), usedOcr: false };
+  const plain = filterStructuralChrome((await file.text()).split('\n')).join('\n');
+  const pages: PageExtractionResult[] = [{ pageNumber: 1, text: plain, method: 'text' }];
+  return {
+    pages,
+    chunks: chunkDocumentPages(pages),
+    coverage: buildCoverageReport(pages),
+    fullText: plain,
+  };
 }

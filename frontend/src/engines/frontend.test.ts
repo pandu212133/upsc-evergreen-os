@@ -4,7 +4,13 @@ import { findRelatedPyqs, VERIFIED_PYQ_SEEDS } from '../db/pyqs';
 import { matchSyllabusNodes } from '../db/syllabus';
 import { normalizeSynthesizedPayload } from './aiEngine';
 import { deduplicateConsecutiveLines, sanitizePdfText } from './exportEngine';
-import { filterStructuralChrome, reconstructReadingOrder } from './extractor';
+import {
+  buildCoverageReport,
+  chunkDocumentPages,
+  filterStructuralChrome,
+  reconstructReadingOrder,
+  type PageExtractionResult,
+} from './extractor';
 
 describe('PDF & Text Sanitization', () => {
   it('sanitizes rupee symbol and smart punctuation for crisp vector PDFs', () => {
@@ -132,5 +138,24 @@ describe('PDF & Text Sanitization', () => {
     );
     expect(related.length).toBeGreaterThanOrEqual(1);
     expect(related[0].id).toBe('pyq-mains-2023-governor');
+  });
+
+  it('chunks 100-page mixed text+OCR PDFs with explicit coverage reporting', () => {
+    const pages: PageExtractionResult[] = Array.from({ length: 100 }, (_, idx) => ({
+      pageNumber: idx + 1,
+      text: idx === 99 ? '' : `Page ${idx + 1} content about Indian Polity and Economy. `.repeat(10),
+      method: idx === 99 ? 'failed' : idx % 5 === 0 ? 'ocr' : 'text',
+    }));
+    const coverage = buildCoverageReport(pages);
+    expect(coverage.totalPages).toBe(100);
+    expect(coverage.failedPages).toEqual([100]);
+    expect(coverage.ocrPages).toBe(20);
+    expect(coverage.textPages).toBe(79);
+    expect(coverage.coveragePct).toBe(99);
+
+    const chunks = chunkDocumentPages(pages, 10_000);
+    expect(chunks.length).toBeGreaterThan(3);
+    expect(chunks[0].startPage).toBe(1);
+    expect(chunks[chunks.length - 1].endPage).toBe(99);
   });
 });

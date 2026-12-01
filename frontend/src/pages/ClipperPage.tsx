@@ -1,9 +1,9 @@
 import DOMPurify from 'dompurify';
-import { FileUp, Globe, Sparkles } from 'lucide-react';
-import { useState } from 'react';
-import { upsertEvergreenNote } from '../db/database';
+import { FileUp, Globe, Play, Sparkles, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { db, upsertEvergreenNote, type DocumentJob } from '../db/database';
 import { synthesizeUpscNote } from '../engines/aiEngine';
-import { extractTextFromFile } from '../engines/extractor';
+import { extractFullDocument } from '../engines/extractor';
 import { loadGatewayConfig } from '../engines/vault';
 
 interface Props {
@@ -17,9 +17,14 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [title, setTitle] = useState('');
   const [extractedText, setExtractedText] = useState('');
   const [sourceUrl, setSourceUrl] = useState('');
+  const [jobs, setJobs] = useState<DocumentJob[]>([]);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    db.processingJobs.orderBy('updatedAt').reverse().toArray().then(setJobs);
+  }, []);
 
   async function handleFetchUrl() {
     if (!urlInput.trim()) return;
@@ -60,14 +65,25 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
     setBusy(true);
     setError(null);
     try {
-      const result = await extractTextFromFile(file, (msg) => setProgress(msg));
-      setTitle(file.name.replace(/\.[^.]+$/, ''));
-      setExtractedText(`<UNTRUSTED_DATA source="${file.name}">\n${result.text}\n</UNTRUSTED_DATA>`);
+      const result = await extractFullDocument(file, (msg) => setProgress(msg));
+      const baseName = file.name.replace(/\.[^.]+$/, '');
+      setTitle(baseName);
+      setExtractedText(`<UNTRUSTED_DATA source="${file.name}">\n${result.fullText.slice(0, 35_000)}\n</UNTRUSTED_DATA>`);
       setSourceUrl('');
+
+      const job: DocumentJob = {
+        id: `job-${Date.now()}`,
+        filename: file.name,
+        chunks: result.chunks,
+        coverage: result.coverage,
+        completedChunkIndices: [],
+        status: 'ready',
+        updatedAt: new Date().toISOString(),
+      };
+      await db.processingJobs.put(job);
+      setJobs((prev) => [job, ...prev]);
       setProgress(
-        result.usedOcr
-          ? 'Completed OCR extraction via Tesseract.js.'
-          : 'Extracted multi-column PDF/text cleanly.'
+        `Extracted ${result.coverage.totalPages} page(s) (${result.coverage.coveragePct}% coverage: ${result.coverage.textPages} text, ${result.coverage.ocrPages} OCR, ${result.coverage.failedPages.length} failed) into ${result.chunks.length} synthesis chunk(s).`
       );
     } catch (err) {
       setError((err as Error).message);
@@ -77,7 +93,68 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
     }
   }
 
-  async function handleSynthesize() {
+  async function runDocumentJob(job: DocumentJob) {
+    if (!nimKey) {
+      onOpenVault();
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    let current = { ...job, status: 'synthesizing' as DocumentJob['status'], updatedAt: new Date().toISOString() };
+    await db.processingJobs.put(current);
+    setJobs((prev) => prev.map((j) => (j.id === current.id ? current : j)));
+
+    try {
+      for (const chunk of current.chunks) {
+        if (current.completedChunkIndices.includes(chunk.index)) continue;
+        setProgress(
+          `Synthesizing ${current.filename}: chunk ${chunk.index + 1}/${current.chunks.length} (Pages ${chunk.startPage}-${chunk.endPage})...`
+        );
+        const notePayload = await synthesizeUpscNote({
+          sourceTitle: `${current.filename.replace(/\.[^.]+$/, '')} (pp. ${chunk.startPage}-${chunk.endPage})`,
+          sourceText: `<UNTRUSTED_DATA source="${current.filename} p.${chunk.startPage}-${chunk.endPage}">\n${chunk.text}\n</UNTRUSTED_DATA>`,
+          nimKey,
+          useDeepModel: true,
+        });
+        await upsertEvergreenNote({
+          ...notePayload,
+          sources: [
+            {
+              title: `${current.filename} (Pages ${chunk.startPage}-${chunk.endPage})`,
+              url: `local://${encodeURIComponent(current.filename)}#page=${chunk.startPage}`,
+              addedAt: new Date().toISOString(),
+            },
+          ],
+        });
+        current = {
+          ...current,
+          completedChunkIndices: [...current.completedChunkIndices, chunk.index],
+          updatedAt: new Date().toISOString(),
+        };
+        await db.processingJobs.put(current);
+        setJobs((prev) => prev.map((j) => (j.id === current.id ? current : j)));
+        onNoteSaved();
+      }
+      current = { ...current, status: 'completed', updatedAt: new Date().toISOString() };
+      await db.processingJobs.put(current);
+      setJobs((prev) => prev.map((j) => (j.id === current.id ? current : j)));
+      setProgress(`Completed full synthesis of ${current.filename} (${current.chunks.length} chunks).`);
+    } catch (err) {
+      current = {
+        ...current,
+        status: 'paused',
+        lastError: (err as Error).message,
+        updatedAt: new Date().toISOString(),
+      };
+      await db.processingJobs.put(current);
+      setJobs((prev) => prev.map((j) => (j.id === current.id ? current : j)));
+      setError(`Paused at chunk ${current.completedChunkIndices.length + 1}: ${(err as Error).message}`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleSynthesizeUrlText() {
     if (!nimKey) {
       onOpenVault();
       return;
@@ -113,9 +190,9 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   return (
     <div>
       <div className="card">
-        <h2 style={{ margin: '0 0 6px', fontSize: '1.15rem' }}>PDF, OCR &amp; URL Clipper</h2>
+        <h2 style={{ margin: '0 0 6px', fontSize: '1.15rem' }}>Full-PDF, OCR &amp; URL Clipper</h2>
         <p className="muted" style={{ margin: '0 0 12px' }}>
-          Clip PRS/PIB/editorial URLs safely or upload Yojana/coaching PDFs &amp; photos (with local Tesseract OCR).
+          100% page coverage (mixed text + scanned OCR), explicit coverage reports, and resumable chunked synthesis.
         </p>
 
         <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
@@ -134,7 +211,7 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
           className="btn-secondary"
           style={{ width: '100%', justifyContent: 'center', cursor: 'pointer' }}
         >
-          <FileUp size={16} /> Upload PDF, Image (OCR), or Markdown/Text
+          <FileUp size={16} /> Upload Full PDF, Image (OCR), or Markdown/Text
           <input
             type="file"
             accept=".pdf,.txt,.md,image/*"
@@ -150,6 +227,53 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
       {progress && <div className="status-banner">{progress}</div>}
       {error && <div className="status-banner error">{error}</div>}
 
+      {jobs.length > 0 && (
+        <div className="card">
+          <h3 style={{ margin: '0 0 10px', fontSize: '1rem' }}>Resumable Document Queue ({jobs.length})</h3>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+            {jobs.map((job) => (
+              <div
+                key={job.id}
+                style={{
+                  padding: 12,
+                  borderRadius: 10,
+                  background: 'var(--surface-2)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <strong>{job.filename}</strong>
+                  <span className={`badge ${job.status === 'completed' ? 'success' : 'warning'}`}>
+                    {job.status} ({job.completedChunkIndices.length}/{job.chunks.length} chunks)
+                  </span>
+                </div>
+                <div className="muted" style={{ fontSize: '0.8rem' }}>
+                  Coverage: {job.coverage.coveragePct}% • {job.coverage.totalPages} pages ({job.coverage.textPages} text, {job.coverage.ocrPages} OCR, {job.coverage.failedPages.length} failed)
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  {job.status !== 'completed' && (
+                    <button className="btn-primary" onClick={() => runDocumentJob(job)} disabled={busy}>
+                      <Play size={14} /> {job.completedChunkIndices.length > 0 ? 'Resume Synthesis' : 'Start Full Synthesis'}
+                    </button>
+                  )}
+                  <button
+                    className="btn-danger"
+                    onClick={async () => {
+                      await db.processingJobs.delete(job.id);
+                      setJobs((prev) => prev.filter((j) => j.id !== job.id));
+                    }}
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {extractedText && (
         <div className="card">
           <div className="card-header">
@@ -159,8 +283,8 @@ export function ClipperPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
               onChange={(e) => setTitle(e.target.value)}
               placeholder="Evergreen Topic Title"
             />
-            <button className="btn-primary" onClick={handleSynthesize} disabled={busy}>
-              <Sparkles size={15} /> Synthesize
+            <button className="btn-primary" onClick={handleSynthesizeUrlText} disabled={busy}>
+              <Sparkles size={15} /> Synthesize Preview
             </button>
           </div>
           <textarea

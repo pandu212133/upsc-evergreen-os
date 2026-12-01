@@ -1,6 +1,18 @@
 import Dexie, { type Table } from 'dexie';
+import type { CoverageReport, DocumentChunk } from '../engines/extractor';
 import { VERIFIED_PYQ_SEEDS, type PyqRecord } from './pyqs';
 import { matchSyllabusNodes, OFFICIAL_SYLLABUS, type ExamTrack } from './syllabus';
+
+export interface DocumentJob {
+  id: string;
+  filename: string;
+  chunks: DocumentChunk[];
+  coverage: CoverageReport;
+  completedChunkIndices: number[];
+  status: 'ready' | 'synthesizing' | 'paused' | 'completed' | 'failed';
+  lastError?: string;
+  updatedAt: string;
+}
 
 export type GsPaper = 'GS-I' | 'GS-II' | 'GS-III' | 'GS-IV' | 'Prelims' | 'Essay';
 export type ConfidenceLevel = 'certain' | 'probable' | 'guessed';
@@ -83,6 +95,7 @@ class UpscEvergreenDb extends Dexie {
   digest!: Table<DigestCluster, string>;
   attempts!: Table<McqAttempt, string>;
   pyqs!: Table<PyqRecord, string>;
+  processingJobs!: Table<DocumentJob, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -100,6 +113,13 @@ class UpscEvergreenDb extends Dexie {
       digest: 'clusterId, gsPaper, relevanceScore',
       attempts: 'id, noteId, isCorrect, confidence, timestamp',
       pyqs: 'id, type, year, syllabusNodeId',
+    });
+    this.version(4).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
+      processingJobs: 'id, status, updatedAt',
     });
   }
 }
