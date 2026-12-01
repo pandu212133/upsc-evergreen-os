@@ -1,7 +1,34 @@
 import Dexie, { type Table } from 'dexie';
 import type { CoverageReport, DocumentChunk } from '../engines/extractor';
+import type { MistakeCategory } from '../engines/prelimsEngine';
 import { VERIFIED_PYQ_SEEDS, type PyqRecord } from './pyqs';
 import { matchSyllabusNodes, OFFICIAL_SYLLABUS, type ExamTrack } from './syllabus';
+
+export interface MistakeRecord {
+  id: string;
+  question: string;
+  topic: string;
+  category: MistakeCategory;
+  selectedOption: string;
+  correctOption: string;
+  explanation: string;
+  remediated: boolean;
+  createdAt: string;
+}
+
+export interface MockSessionRecord {
+  id: string;
+  mode: string;
+  total: number;
+  correct: number;
+  wrong: number;
+  skipped: number;
+  netMarks: number;
+  accuracyPct: number;
+  luckyGuesses: number;
+  overconfidenceErrors: number;
+  completedAt: string;
+}
 
 export interface DocumentJob {
   id: string;
@@ -110,6 +137,8 @@ class UpscEvergreenDb extends Dexie {
   pyqs!: Table<PyqRecord, string>;
   processingJobs!: Table<DocumentJob, string>;
   claims!: Table<ClaimRecord, string>;
+  mistakes!: Table<MistakeRecord, string>;
+  mockSessions!: Table<MockSessionRecord, string>;
 
   constructor() {
     super('UpscEvergreenOsDb');
@@ -142,6 +171,16 @@ class UpscEvergreenDb extends Dexie {
       pyqs: 'id, type, year, syllabusNodeId',
       processingJobs: 'id, status, updatedAt',
       claims: 'id, noteId, verificationStatus',
+    });
+    this.version(6).stores({
+      notes: 'id, gsPaper, syllabusTopic, updatedAt, nextReviewAt',
+      digest: 'clusterId, gsPaper, relevanceScore',
+      attempts: 'id, noteId, isCorrect, confidence, timestamp',
+      pyqs: 'id, type, year, syllabusNodeId',
+      processingJobs: 'id, status, updatedAt',
+      claims: 'id, noteId, verificationStatus',
+      mistakes: 'id, category, remediated, createdAt',
+      mockSessions: 'id, mode, completedAt',
     });
   }
 }

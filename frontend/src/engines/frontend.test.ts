@@ -17,6 +17,11 @@ import {
   reconstructReadingOrder,
   type PageExtractionResult,
 } from './extractor';
+import {
+  BUILTIN_CSAT_QUESTIONS,
+  classifyMistake,
+  scorePrelimsSession,
+} from './prelimsEngine';
 
 describe('PDF & Text Sanitization', () => {
   it('sanitizes rupee symbol and smart punctuation for crisp vector PDFs', () => {
@@ -170,5 +175,36 @@ describe('PDF & Text Sanitization', () => {
     expect(classifySourceAuthority('https://prsindia.org/billtrack/123', true)).toBe('verified-primary');
     expect(classifySourceAuthority('https://en.wikipedia.org/wiki/India', true)).toBe('verified-secondary');
     expect(classifySourceAuthority('https://pib.gov.in/PressRelease.aspx', false)).toBe('snippet-only');
+  });
+
+  it('scores Prelims/CSAT mocks with UPSC negative marking and diagnoses mistakes', () => {
+    const scorecard = scorePrelimsSession(
+      BUILTIN_CSAT_QUESTIONS,
+      {
+        [BUILTIN_CSAT_QUESTIONS[0].id]: {
+          questionId: BUILTIN_CSAT_QUESTIONS[0].id,
+          selectedIndex: 1,
+          confidence: 'guessed',
+        },
+        [BUILTIN_CSAT_QUESTIONS[1].id]: {
+          questionId: BUILTIN_CSAT_QUESTIONS[1].id,
+          selectedIndex: 0,
+          confidence: 'certain',
+        },
+      },
+      2
+    );
+    expect(scorecard.correct).toBe(1);
+    expect(scorecard.wrong).toBe(1);
+    expect(scorecard.skipped).toBe(1);
+    expect(scorecard.netMarks).toBe(1.33);
+    expect(scorecard.luckyGuesses).toBe(1);
+    expect(scorecard.overconfidenceErrors).toBe(1);
+
+    expect(classifyMistake(false, 'certain')).toBe('Overconfidence');
+    expect(classifyMistake(false, 'probable')).toBe('Elimination Failure');
+    expect(classifyMistake(false, 'guessed')).toBe('Knowledge Gap');
+    expect(classifyMistake(true, 'guessed')).toBe('Lucky Guess');
+    expect(classifyMistake(true, 'certain')).toBeNull();
   });
 });
