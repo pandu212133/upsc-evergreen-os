@@ -286,8 +286,8 @@ export default {
         return jsonResponse({ error: 'messages array is required.' }, 400, origin);
       }
 
-      const model = body.model || 'meta/llama-3.1-8b-instruct';
-      const res = await fetchNimWithBackoff(`${nimBase}/chat/completions`, {
+      let model = body.model || 'meta/llama-3.1-8b-instruct';
+      let res = await fetchNimWithBackoff(`${nimBase}/chat/completions`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${key}`,
@@ -301,9 +301,38 @@ export default {
         }),
       });
 
+      // Auto-discover an active model if the configured/default model returns 404 or 410
+      if (res.status === 404 || res.status === 410) {
+        try {
+          const discovered = await discoverNimModels(nimBase, key);
+          const fallbackModel =
+            model.toLowerCase().includes('r1') || model.toLowerCase().includes('70b')
+              ? discovered.recommendedDeep
+              : discovered.recommendedFast;
+          if (fallbackModel && fallbackModel !== model) {
+            model = fallbackModel;
+            res = await fetchNimWithBackoff(`${nimBase}/chat/completions`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${key}`,
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                model,
+                messages: body.messages,
+                max_tokens: Math.min(body.maxTokens || 2400, 4096),
+                temperature: body.temperature ?? 0.2,
+              }),
+            });
+          }
+        } catch {
+          // fall through to standard diagnostics
+        }
+      }
+
       if (!res.ok) {
         const diag = diagnoseNimHttpStatus(res.status, model);
-        return jsonResponse(diag, res.status, origin);
+        return jsonResponse(diag, res.status, origin, env);
       }
 
       const data = (await res.json()) as {

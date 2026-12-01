@@ -32,6 +32,14 @@ export function diagnoseNimHttpStatus(status: number, model?: string): NimDiagno
         message: `HTTP 403: Your NVIDIA NIM account does not have access to ${model || 'this model'}.`,
         model,
       };
+    case 404:
+      return {
+        ok: false,
+        status,
+        code: 'MODEL_NOT_FOUND',
+        message: `HTTP 404: Model "${model || 'unknown'}" was not found on NVIDIA NIM. Refresh live models in Vault.`,
+        model,
+      };
     case 410:
       return {
         ok: false,
