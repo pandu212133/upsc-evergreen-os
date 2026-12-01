@@ -6,6 +6,7 @@ import {
   type EvergreenNote,
   type McqAttempt,
 } from '../db/database';
+import { computeDailyAllocation, matchGeoLocations } from '../db/geoAtlas';
 import { findRelatedPyqs, VERIFIED_PYQ_SEEDS } from '../db/pyqs';
 import { matchSyllabusNodes } from '../db/syllabus';
 import { normalizeSynthesizedPayload } from './aiEngine';
@@ -249,5 +250,20 @@ describe('PDF & Text Sanitization', () => {
     expect(again.lapses).toBe(1);
     expect(again.stability).toBeLessThan(good.stability);
     expect(again.difficulty).toBeGreaterThan(good.difficulty);
+  });
+
+  it('matches strategic geography locations and computes AIR-1 daily time allocation', () => {
+    const geos = matchGeoLocations('Shipping disruption near Bab-el-Mandeb and Red Sea; Polavaram update');
+    expect(geos.some((g) => g.id === 'geo-babelmandeb')).toBe(true);
+    expect(geos.some((g) => g.id === 'geo-godavari-polavaram')).toBe(true);
+
+    const alloc = computeDailyAllocation(6);
+    expect(
+      alloc.staticMinutes +
+        alloc.pyqMcqMinutes +
+        alloc.activeRecallMinutes +
+        alloc.mainsWritingMinutes +
+        alloc.currentAffairsMinutes
+    ).toBe(360);
   });
 });

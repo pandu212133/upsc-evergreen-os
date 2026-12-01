@@ -1,4 +1,4 @@
-import { BookMarked, Brain, FileUp, Lock, Newspaper, Search, Settings, Unlock } from 'lucide-react';
+import { BookMarked, Brain, Compass, FileUp, Lock, Newspaper, Search, Unlock } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ExamTrack } from './db/syllabus';
 import { ClipperPage } from './pages/ClipperPage';
@@ -7,11 +7,12 @@ import { NotesPage } from './pages/NotesPage';
 import { RecallPage } from './pages/RecallPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { TodayPage } from './pages/TodayPage';
 
-type TabKey = 'digest' | 'notes' | 'clipper' | 'research' | 'recall' | 'settings';
+type TabKey = 'today' | 'digest' | 'notes' | 'clipper' | 'recall' | 'research' | 'settings';
 
 export function App() {
-  const [tab, setTab] = useState<TabKey>('digest');
+  const [tab, setTab] = useState<TabKey>('today');
   const [nimKey, setNimKey] = useState<string | null>(null);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [theme, setTheme] = useState<'system' | 'light' | 'dark'>(
@@ -46,12 +47,12 @@ export function App() {
   }, [fontSize]);
 
   const navItems: Array<{ key: TabKey; label: string; icon: React.ReactNode }> = [
+    { key: 'today', label: 'Today', icon: <Compass size={18} /> },
     { key: 'digest', label: 'Digest', icon: <Newspaper size={18} /> },
     { key: 'notes', label: 'Notes', icon: <BookMarked size={18} /> },
     { key: 'clipper', label: 'Clip/PDF', icon: <FileUp size={18} /> },
+    { key: 'recall', label: 'Practice', icon: <Brain size={18} /> },
     { key: 'research', label: 'Research', icon: <Search size={18} /> },
-    { key: 'recall', label: 'Recall', icon: <Brain size={18} /> },
-    { key: 'settings', label: 'Vault', icon: <Settings size={18} /> },
   ];
 
   const triggerRefresh = () => setRefreshSignal((c) => c + 1);
@@ -90,6 +91,9 @@ export function App() {
       </header>
 
       <main className="main-content">
+        {tab === 'today' && (
+          <TodayPage refreshSignal={refreshSignal} examTrack={examTrack} onNavigate={setTab} />
+        )}
         {tab === 'digest' && (
           <DigestPage
             nimKey={nimKey}

@@ -1,6 +1,7 @@
 import { RefreshCw, Sparkles, ExternalLink } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { db, getAllOfficialPyqs, upsertEvergreenNote, type DigestCluster, type GsPaper } from '../db/database';
+import { matchGeoLocations } from '../db/geoAtlas';
 import { findRelatedPyqs, type PyqRecord } from '../db/pyqs';
 import { synthesizeUpscNote } from '../engines/aiEngine';
 import { loadGatewayConfig } from '../engines/vault';
@@ -145,6 +146,9 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
           [],
           pyqs
         );
+        const geoMatches = matchGeoLocations(
+          `${cluster.canonicalTitle} ${cluster.items.map((i) => i.summary).join(' ')}`
+        );
         return (
         <div key={cluster.clusterId} className="card">
           <div className="card-header">
@@ -155,6 +159,9 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
               {relatedPyqs.length > 0 && (
                 <span className="badge">Official PYQs: {relatedPyqs.length}</span>
               )}
+              {geoMatches.map((g) => (
+                <span key={g.id} className="badge success">Map: {g.name}</span>
+              ))}
             </div>
             <button
               className="btn-primary"
