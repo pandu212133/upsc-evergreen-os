@@ -121,7 +121,31 @@ export async function discoverNimModels(baseUrl: string, apiKey: string): Promis
   }
 
   const payload = (await res.json()) as { data?: Array<{ id: string }> };
-  const rawIds = (payload.data || []).map((m) => m.id).filter(Boolean);
+  const excludedTerms = [
+    'embed',
+    'rerank',
+    'guard',
+    'shield',
+    'sdxl',
+    'flux',
+    'diffusion',
+    'whisper',
+    'tts',
+    'asr',
+    'nmt',
+    'deplot',
+    'kosmos',
+    'paligemma',
+    'vila',
+    'neva',
+    'retriever',
+    'parse',
+    'nemotron-parse',
+    'reward',
+  ];
+  const rawIds = (payload.data || [])
+    .map((m) => m.id)
+    .filter((id) => Boolean(id) && !excludedTerms.some((term) => id.toLowerCase().includes(term)));
 
   const models: DiscoveredModel[] = rawIds.map((id) => {
     const lower = id.toLowerCase();
@@ -129,19 +153,36 @@ export async function discoverNimModels(baseUrl: string, apiKey: string): Promis
       lower.includes('r1') ||
       lower.includes('70b') ||
       lower.includes('405b') ||
-      lower.includes('nemotron') ||
-      lower.includes('thinking') ||
-      lower.includes('qwen2.5-72b');
+      lower.includes('72b') ||
+      lower.includes('large') ||
+      lower.includes('thinking');
     return { id, tier: isDeep ? 'deep' : 'fast' };
   });
 
+  const preferredFast = [
+    'meta/llama-3.1-8b-instruct',
+    'meta/llama-3.2-3b-instruct',
+    'qwen/qwen2.5-7b-instruct',
+    'mistralai/mistral-7b-instruct',
+    'google/gemma-2-9b-it',
+  ];
+  const preferredDeep = [
+    'meta/llama-3.3-70b-instruct',
+    'meta/llama-3.1-70b-instruct',
+    'qwen/qwen2.5-72b-instruct',
+    'deepseek-ai/deepseek-r1',
+    'mistralai/mistral-large-2-instruct',
+  ];
+
   const recommendedFast =
-    models.find((m) => m.id.includes('llama-3.1-8b'))?.id ||
+    preferredFast.find((p) => models.some((m) => m.id === p)) ||
+    models.find((m) => m.tier === 'fast' && m.id.includes('instruct'))?.id ||
     models.find((m) => m.tier === 'fast')?.id ||
     DEFAULT_FAST_MODEL;
 
   const recommendedDeep =
-    models.find((m) => m.id.includes('deepseek-r1'))?.id ||
+    preferredDeep.find((p) => models.some((m) => m.id === p)) ||
+    models.find((m) => m.tier === 'deep' && m.id.includes('instruct'))?.id ||
     models.find((m) => m.tier === 'deep')?.id ||
     DEFAULT_DEEP_MODEL;
 
@@ -152,9 +193,12 @@ export async function discoverNimModels(baseUrl: string, apiKey: string): Promis
  * Strips <think>...</think> reasoning blocks and Markdown code fences.
  */
 export function stripThinkAndFences(raw: string): string {
-  return raw
-    .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .trim()
+  const withoutThink = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  const fencedMatch = withoutThink.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fencedMatch && fencedMatch[1]) {
+    return fencedMatch[1].trim();
+  }
+  return withoutThink
     .replace(/^```(?:json)?\s*/i, '')
     .replace(/\s*```\s*$/i, '')
     .trim();
@@ -162,7 +206,7 @@ export function stripThinkAndFences(raw: string): string {
 
 /**
  * Normalizes slightly malformed LLM JSON (trailing commas, missing array commas)
- * and recovers truncated JSON arrays by closing at the last complete item.
+ * and recovers truncated JSON arrays/objects.
  */
 export function parseResilientJson<T = unknown>(rawContent: string, reasoningFallback?: string): T {
   const candidates = [rawContent, reasoningFallback].filter(
@@ -176,7 +220,6 @@ export function parseResilientJson<T = unknown>(rawContent: string, reasoningFal
       cleaned = cleaned.slice(firstBrace);
     }
 
-    // Normalize trailing commas and missing commas between adjacent objects
     const normalized = cleaned
       .replace(/\}\s*(?=\{)/g, '},')
       .replace(/,\s*([}\]])/g, '$1');
@@ -184,10 +227,11 @@ export function parseResilientJson<T = unknown>(rawContent: string, reasoningFal
     try {
       return JSON.parse(normalized) as T;
     } catch {
-      // Attempt truncation recovery: close at last complete object inside array or root
       const lastObjEnd = normalized.lastIndexOf('}');
-      if (lastObjEnd > 0) {
-        const sliced = normalized.slice(0, lastObjEnd + 1).replace(/,\s*$/, '');
+      const lastArrEnd = normalized.lastIndexOf(']');
+      const cutPos = Math.max(lastObjEnd, lastArrEnd);
+      if (cutPos > 0) {
+        const sliced = normalized.slice(0, cutPos + 1).replace(/,\s*$/, '');
         const openBrackets = (sliced.match(/\[/g) || []).length - (sliced.match(/\]/g) || []).length;
         const openBraces = (sliced.match(/\{/g) || []).length - (sliced.match(/\}/g) || []).length;
         const suffix = ']'.repeat(Math.max(0, openBrackets)) + '}'.repeat(Math.max(0, openBraces));

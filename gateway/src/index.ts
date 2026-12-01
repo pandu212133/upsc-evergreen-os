@@ -346,10 +346,16 @@ export default {
           const parsed = parseResilientJson(rawContent, reasoning);
           return jsonResponse({ ok: true, model, json: parsed, raw: stripThinkAndFences(rawContent) }, 200, origin);
         } catch (err) {
+          const preview = stripThinkAndFences(rawContent || reasoning).slice(0, 140);
           return jsonResponse(
-            { ok: false, error: (err as Error).message, raw: stripThinkAndFences(rawContent || reasoning) },
+            {
+              ok: false,
+              error: `${(err as Error).message} (model: ${model}, preview: ${preview || 'empty'})`,
+              raw: stripThinkAndFences(rawContent || reasoning),
+            },
             422,
-            origin
+            origin,
+            env
           );
         }
       }
