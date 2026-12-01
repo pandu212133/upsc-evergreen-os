@@ -82,14 +82,30 @@ export function normalizeSynthesizedPayload(
 
   const mcqs: McqItem[] = Array.isArray(safe.mcqs)
     ? safe.mcqs
-        .filter((m): m is McqItem => Boolean(m && typeof m === 'object' && typeof m.question === 'string'))
+        .filter((m): m is McqItem => {
+          if (!m || typeof m !== 'object' || typeof m.question !== 'string' || !m.question.trim()) {
+            return false;
+          }
+          const opts = toStringArray((m as McqItem).options);
+          const idx = (m as McqItem).answerIndex;
+          const exp = typeof (m as McqItem).explanation === 'string' ? (m as McqItem).explanation.trim() : '';
+          return opts.length >= 2 && Number.isInteger(idx) && idx >= 0 && idx < opts.length && exp.length >= 5;
+        })
         .map((m) => ({
           question: m.question.trim(),
           options: toStringArray(m.options),
-          answerIndex: Number.isInteger(m.answerIndex) ? m.answerIndex : 0,
-          explanation: typeof m.explanation === 'string' ? m.explanation.trim() : '',
+          answerIndex: m.answerIndex,
+          explanation: m.explanation.trim(),
         }))
     : [];
+
+  const prelimsFacts = toStringArray(safe.prelimsFacts);
+  const coreArguments = toStringArray(rawMains.coreArguments);
+  const modelAnswer150 = typeof rawMains.modelAnswer150 === 'string' ? rawMains.modelAnswer150.trim() : '';
+
+  if (prelimsFacts.length === 0 && coreArguments.length === 0 && !modelAnswer150) {
+    throw new Error('AI returned an empty note without Prelims facts or Mains arguments. Please retry.');
+  }
 
   return {
     title: typeof safe.title === 'string' && safe.title.trim() ? safe.title.trim() : fallbackTitle.trim() || 'Untitled UPSC Note',
@@ -99,15 +115,15 @@ export function normalizeSynthesizedPayload(
         ? safe.syllabusTopic.trim()
         : 'Current Affairs & Policy',
     seedKeywords: toStringArray(safe.seedKeywords),
-    prelimsFacts: toStringArray(safe.prelimsFacts),
+    prelimsFacts,
     mcqs,
     mainsFramework: {
       introHook: typeof rawMains.introHook === 'string' ? rawMains.introHook.trim() : '',
-      coreArguments: toStringArray(rawMains.coreArguments),
+      coreArguments,
       dataAndCases: toStringArray(rawMains.dataAndCases),
       challenges: toStringArray(rawMains.challenges),
       wayForward: toStringArray(rawMains.wayForward),
-      modelAnswer150: typeof rawMains.modelAnswer150 === 'string' ? rawMains.modelAnswer150.trim() : '',
+      modelAnswer150,
     },
     valueAdd: toStringArray(safe.valueAdd),
   };

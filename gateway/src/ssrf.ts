@@ -180,6 +180,7 @@ export async function safeFetchExternal(rawUrl: string): Promise<SafeFetchResult
     const response = await fetch(currentUrl.toString(), {
       method: 'GET',
       redirect: 'manual',
+      signal: AbortSignal.timeout(10_000),
       headers: {
         'User-Agent': 'UPSC-Evergreen-OS/1.0 (+https://github.com)',
         Accept: 'text/html,application/xhtml+xml,application/xml,text/plain;q=0.9,*/*;q=0.8',
@@ -201,9 +202,34 @@ export async function safeFetchExternal(rawUrl: string): Promise<SafeFetchResult
     }
 
     const contentType = response.headers.get('content-type') || 'text/plain';
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength > MAX_BODY_BYTES) {
+    const declaredLen = Number(response.headers.get('content-length') || '0');
+    if (declaredLen > MAX_BODY_BYTES) {
       throw new Error('Response exceeds 1.5 MB safety limit.');
+    }
+
+    const chunks: Uint8Array[] = [];
+    let totalBytes = 0;
+    if (response.body) {
+      const reader = response.body.getReader();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_BODY_BYTES) {
+            await reader.cancel();
+            throw new Error('Response exceeds 1.5 MB safety limit.');
+          }
+          chunks.push(value);
+        }
+      }
+    }
+
+    const buffer = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      buffer.set(chunk, offset);
+      offset += chunk.byteLength;
     }
 
     const rawBody = new TextDecoder('utf-8', { fatal: false, ignoreBOM: false }).decode(buffer);

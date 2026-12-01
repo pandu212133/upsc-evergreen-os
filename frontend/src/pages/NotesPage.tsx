@@ -13,6 +13,7 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
   const [lens, setLens] = useState<'prelims' | 'mains'>('mains');
   const [mcqAnswers, setMcqAnswers] = useState<Record<string, number>>({});
   const [status, setStatus] = useState<string | null>(null);
+  const [deletedUndo, setDeletedUndo] = useState<EvergreenNote | null>(null);
 
   useEffect(() => {
     db.notes.orderBy('updatedAt').reverse().toArray().then(setNotes);
@@ -34,9 +35,21 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
   const activeNote = notes.find((n) => n.id === activeId) || filtered[0] || null;
 
   async function handleDelete(id: string) {
+    const target = notes.find((n) => n.id === id);
+    if (!target) return;
     await db.notes.delete(id);
     setNotes((prev) => prev.filter((n) => n.id !== id));
     if (activeId === id) setActiveId(null);
+    setDeletedUndo(target);
+    setStatus(null);
+  }
+
+  async function handleUndoDelete() {
+    if (!deletedUndo) return;
+    await db.notes.put(deletedUndo);
+    setNotes((prev) => [deletedUndo, ...prev]);
+    setActiveId(deletedUndo.id);
+    setDeletedUndo(null);
   }
 
   async function handleShare(note: EvergreenNote) {
@@ -86,6 +99,14 @@ export function NotesPage({ refreshSignal }: { refreshSignal: number }) {
       </div>
 
       {status && <div className="status-banner">{status}</div>}
+      {deletedUndo && (
+        <div className="status-banner" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <span>Deleted &ldquo;{deletedUndo.title}&rdquo;.</span>
+          <button className="btn-secondary" onClick={handleUndoDelete}>
+            Undo Delete
+          </button>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <div className="card">

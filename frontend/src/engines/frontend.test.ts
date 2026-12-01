@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { validateBackupPayload } from '../db/database';
 import { normalizeSynthesizedPayload } from './aiEngine';
 import { deduplicateConsecutiveLines, sanitizePdfText } from './exportEngine';
 import { filterStructuralChrome, reconstructReadingOrder } from './extractor';
@@ -39,15 +40,30 @@ describe('PDF & Text Sanitization', () => {
     expect(text.indexOf('Left-1')).toBeLessThan(text.indexOf('Right-1'));
   });
 
-  it('normalizes partial AI payloads without throwing on undefined fields', () => {
+  it('normalizes partial AI payloads, rejects invalid MCQs, and rejects empty notes', () => {
     const normalized = normalizeSynthesizedPayload(
-      { prelimsFacts: ['Fact 1', undefined as unknown as string] },
+      {
+        prelimsFacts: ['Fact 1', undefined as unknown as string],
+        mcqs: [
+          { question: 'Only 1 opt', options: ['A'], answerIndex: 0, explanation: 'Valid exp' },
+          { question: 'Bad index', options: ['A', 'B'], answerIndex: 99, explanation: 'Valid exp' },
+          { question: 'Empty exp', options: ['A', 'B'], answerIndex: 0, explanation: '' },
+          { question: 'Valid Q', options: ['A) Yes', 'B) No'], answerIndex: 0, explanation: 'Because Art 280.' },
+        ],
+      },
       'Fallback Topic Title'
     );
     expect(normalized.title).toBe('Fallback Topic Title');
     expect(normalized.gsPaper).toBe('Prelims');
     expect(normalized.prelimsFacts).toEqual(['Fact 1']);
-    expect(normalized.mainsFramework.coreArguments).toEqual([]);
-    expect(normalized.valueAdd).toEqual([]);
+    expect(normalized.mcqs).toHaveLength(1);
+    expect(normalized.mcqs[0].question).toBe('Valid Q');
+
+    expect(() => normalizeSynthesizedPayload({}, 'Empty')).toThrow();
+  });
+
+  it('rejects corrupted backup payloads during schema validation', () => {
+    expect(() => validateBackupPayload('{"notes":[{"id":"1"}]}')).toThrow();
+    expect(() => validateBackupPayload('{"invalid":true}')).toThrow();
   });
 });

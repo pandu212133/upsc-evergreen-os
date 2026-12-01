@@ -46,6 +46,64 @@ describe('HTML & RSS Extraction + Anti-Snowball Clustering', () => {
     expect(items[0].relevanceScore).toBeGreaterThanOrEqual(7);
   });
 
+  it('rejects false substring matches (train/ai, Sunday/un, report/repo) and keeps distinct RBI topics separate', () => {
+    const train = classifyUpscTopic('Train delayed at railway station', 'Passenger schedule update');
+    expect(train.matchedSeeds).toEqual([]);
+    expect(train.relevanceScore).toBeLessThanOrEqual(4);
+
+    const sunday = classifyUpscTopic('Local restaurant opens on Sunday', 'Food menu review');
+    expect(sunday.matchedSeeds).toEqual([]);
+    expect(sunday.relevanceScore).toBeLessThanOrEqual(4);
+
+    const fiction = classifyUpscTopic('Fiction author wins literary prize', 'Novel award ceremony');
+    expect(fiction.matchedSeeds).toEqual([]);
+
+    const inflation = classifyUpscTopic('RBI inflation report', 'Monetary policy and repo rate outlook');
+    const digital = classifyUpscTopic('RBI digital banking circular', 'UPI and digital banking norms');
+    const clusters = clusterFeedItems([
+      {
+        id: '1',
+        title: 'RBI inflation report',
+        summary: 'Monetary policy',
+        url: 'https://rbi.org.in/inflation',
+        source: 'RBI',
+        publishedAt: new Date().toISOString(),
+        gsPaper: inflation.gsPaper,
+        syllabusTopic: inflation.syllabusTopic,
+        relevanceScore: 9,
+        seedKeywords: inflation.matchedSeeds,
+      },
+      {
+        id: '2',
+        title: 'RBI digital banking circular',
+        summary: 'UPI norms',
+        url: 'https://rbi.org.in/digital',
+        source: 'RBI',
+        publishedAt: new Date().toISOString(),
+        gsPaper: digital.gsPaper,
+        syllabusTopic: digital.syllabusTopic,
+        relevanceScore: 9,
+        seedKeywords: digital.matchedSeeds,
+      },
+    ]);
+    expect(clusters).toHaveLength(2);
+  });
+
+  it('filters out outdated RSS items (e.g. 2020-01-01)', () => {
+    const oldXml = `
+      <rss><channel>
+        <item>
+          <title>Supreme Court Constitution Bench Update</title>
+          <link>https://prsindia.org/old-item</link>
+          <pubDate>Wed, 01 Jan 2020 10:00:00 GMT</pubDate>
+          <description>Old article from 2020.</description>
+        </item>
+      </channel></rss>
+    `;
+    const items = parseRssXml(oldXml, 'PRS', 2);
+    expect(items).toHaveLength(0);
+  });
+
   it('clusters with frozen seeds and computes cross-topic interlinks (>=2 shared keywords)', () => {
     const a = classifyUpscTopic('RBI repo rate and inflation outlook', 'Monetary policy and banking');
     const b = classifyUpscTopic('RBI banking liquidity and inflation control', 'Repo rate update');

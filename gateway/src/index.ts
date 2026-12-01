@@ -15,27 +15,51 @@ export interface Env {
   NVIDIA_NIM_BASE_URL?: string;
   NVIDIA_API_KEY?: string;
   GATEWAY_TOKEN?: string;
+  ALLOWED_ORIGINS?: string;
 }
 
 const DIGEST_KV_KEY = 'upsc:digest:latest';
+const DEFAULT_ALLOWED_ORIGINS = ['https://pandu212133.github.io'];
 
-function corsHeaders(origin?: string | null): Record<string, string> {
+function resolveAllowedOrigin(origin: string | null | undefined, env?: Env): string {
+  if (!origin) return DEFAULT_ALLOWED_ORIGINS[0];
+  const configured = env?.ALLOWED_ORIGINS
+    ? env.ALLOWED_ORIGINS.split(',').map((s) => s.trim()).filter(Boolean)
+    : [];
+  const allowed = [...DEFAULT_ALLOWED_ORIGINS, ...configured];
+  if (allowed.includes(origin)) return origin;
+  if (/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return origin;
+  return DEFAULT_ALLOWED_ORIGINS[0];
+}
+
+function corsHeaders(origin?: string | null, env?: Env): Record<string, string> {
   return {
-    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Origin': resolveAllowedOrigin(origin, env),
+    Vary: 'Origin',
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'Content-Type, X-NIM-Key, X-Gateway-Token',
     'Access-Control-Max-Age': '86400',
   };
 }
 
-function jsonResponse(data: unknown, status = 200, origin?: string | null): Response {
+function jsonResponse(data: unknown, status = 200, origin?: string | null, env?: Env): Response {
   return new Response(JSON.stringify(data, null, 2), {
     status,
     headers: {
       'Content-Type': 'application/json; charset=utf-8',
-      ...corsHeaders(origin),
+      ...corsHeaders(origin, env),
     },
   });
+}
+
+async function checkRateLimit(request: Request, env: Env, bucket: string, limitPerMin = 30): Promise<boolean> {
+  const ip = request.headers.get('CF-Connecting-IP') || 'local';
+  const minuteKey = `rl:${bucket}:${ip}:${Math.floor(Date.now() / 60_000)}`;
+  const raw = await env.APP_KV.get(minuteKey).catch(() => null);
+  const count = raw ? Number.parseInt(raw, 10) || 0 : 0;
+  if (count >= limitPerMin) return false;
+  await env.APP_KV.put(minuteKey, String(count + 1), { expirationTtl: 120 }).catch(() => undefined);
+  return true;
 }
 
 function resolveNimApiKey(request: Request, env: Env): { key: string | null; mode: 'byok' | 'gateway' | 'none' } {
@@ -92,7 +116,9 @@ function landingHtml(version: string): string {
 export default {
   async scheduled(_event: ScheduledEvent, env: Env): Promise<void> {
     const digest = await fetchAllUpscFeeds();
-    await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(digest), { expirationTtl: 60 * 60 * 24 });
+    if (digest.totalItems > 0) {
+      await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(digest), { expirationTtl: 60 * 60 * 24 * 7 });
+    }
   },
 
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -102,17 +128,17 @@ export default {
     const nimBase = env.NVIDIA_NIM_BASE_URL || 'https://integrate.api.nvidia.com/v1';
 
     if (request.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders(origin) });
+      return new Response(null, { status: 204, headers: corsHeaders(origin, env) });
     }
 
     if (request.method === 'GET' && url.pathname === '/') {
       const accept = request.headers.get('Accept') || '';
       if (accept.includes('application/json')) {
-        return jsonResponse({ service: 'upsc-evergreen-gateway', version, status: 'ok' }, 200, origin);
+        return jsonResponse({ service: 'upsc-evergreen-gateway', version, status: 'ok' }, 200, origin, env);
       }
       return new Response(landingHtml(version), {
         status: 200,
-        headers: { 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders(origin) },
+        headers: { 'Content-Type': 'text/html; charset=utf-8', ...corsHeaders(origin, env) },
       });
     }
 
@@ -157,18 +183,32 @@ export default {
       if (cached) {
         return new Response(cached, {
           status: 200,
-          headers: { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(origin) },
+          headers: { 'Content-Type': 'application/json; charset=utf-8', ...corsHeaders(origin, env) },
         });
       }
       const fresh = await fetchAllUpscFeeds();
-      await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(fresh), { expirationTtl: 60 * 60 * 24 });
-      return jsonResponse(fresh, 200, origin);
+      if (fresh.totalItems > 0) {
+        await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(fresh), { expirationTtl: 60 * 60 * 24 * 7 });
+      }
+      return jsonResponse(fresh, 200, origin, env);
     }
 
     if (request.method === 'POST' && url.pathname === '/api/digest/sync') {
+      const allowed = await checkRateLimit(request, env, 'sync', 6);
+      if (!allowed) {
+        return jsonResponse({ error: 'Rate limit exceeded for digest sync. Try again in 1 minute.' }, 429, origin, env);
+      }
       const fresh = await fetchAllUpscFeeds();
-      await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(fresh), { expirationTtl: 60 * 60 * 24 });
-      return jsonResponse(fresh, 200, origin);
+      if (fresh.totalItems > 0) {
+        await env.APP_KV.put(DIGEST_KV_KEY, JSON.stringify(fresh), { expirationTtl: 60 * 60 * 24 * 7 });
+        return jsonResponse(fresh, 200, origin, env);
+      }
+      const previous = await env.APP_KV.get(DIGEST_KV_KEY);
+      if (previous) {
+        const parsed = JSON.parse(previous) as Record<string, unknown>;
+        return jsonResponse({ ...parsed, stale: true, failedSources: fresh.failedSources }, 200, origin, env);
+      }
+      return jsonResponse(fresh, 200, origin, env);
     }
 
     if (request.method === 'GET' && url.pathname === '/api/models') {
@@ -283,20 +323,28 @@ export default {
     }
 
     if (request.method === 'POST' && url.pathname === '/api/fetch') {
+      const allowed = await checkRateLimit(request, env, 'fetch', 20);
+      if (!allowed) {
+        return jsonResponse({ ok: false, error: 'Rate limit exceeded for /api/fetch.' }, 429, origin, env);
+      }
       const body = (await request.json().catch(() => ({}))) as { url?: string };
       if (!body.url) {
-        return jsonResponse({ error: 'url is required.' }, 400, origin);
+        return jsonResponse({ error: 'url is required.' }, 400, origin, env);
       }
       try {
         const result = await safeFetchExternal(body.url);
-        return jsonResponse({ ok: true, ...result }, 200, origin);
+        return jsonResponse({ ok: true, ...result }, 200, origin, env);
       } catch (err) {
         const status = err instanceof SsrfBlockedError ? 403 : 502;
-        return jsonResponse({ ok: false, error: (err as Error).message }, status, origin);
+        return jsonResponse({ ok: false, error: (err as Error).message }, status, origin, env);
       }
     }
 
     if (request.method === 'POST' && url.pathname === '/api/search') {
+      const allowed = await checkRateLimit(request, env, 'search', 30);
+      if (!allowed) {
+        return jsonResponse({ ok: false, error: 'Rate limit exceeded for /api/search.' }, 429, origin, env);
+      }
       const body = (await request.json().catch(() => ({}))) as { query?: string; providers?: string[] };
       if (!body.query || body.query.trim().length < 2) {
         return jsonResponse({ error: 'query (min 2 chars) is required.' }, 400, origin);

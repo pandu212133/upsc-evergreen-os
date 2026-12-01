@@ -130,11 +130,32 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
 
   const now = new Date().toISOString();
 
+  const dedupMcqs = (a: McqItem[], b: McqItem[]): McqItem[] => {
+    const seen = new Set<string>();
+    const out: McqItem[] = [];
+    for (const q of [...a, ...b]) {
+      const key = (q.question || '').trim().toLowerCase();
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      out.push(q);
+    }
+    return out;
+  };
+
+  const syncBidirectionalLinks = async (saved: EvergreenNote) => {
+    for (const linkedId of saved.interlinks) {
+      const peer = all.find((x) => x.id === linkedId);
+      if (peer && !peer.interlinks.includes(saved.id)) {
+        await db.notes.update(peer.id, { interlinks: [...peer.interlinks, saved.id] });
+      }
+    }
+  };
+
   if (existing) {
     const updated: EvergreenNote = {
       ...existing,
       prelimsFacts: dedup([...(existing.prelimsFacts || []), ...safePrelims]),
-      mcqs: [...(existing.mcqs || []), ...safeMcqs].slice(0, 8),
+      mcqs: dedupMcqs(existing.mcqs || [], safeMcqs),
       mainsFramework: {
         introHook: safeMains.introHook || existing.mainsFramework?.introHook || '',
         coreArguments: dedup([...(existing.mainsFramework?.coreArguments || []), ...safeMains.coreArguments]),
@@ -153,6 +174,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     };
     updated.interlinks = computeInterlinks(updated, all);
     await db.notes.put(updated);
+    await syncBidirectionalLinks(updated);
     return updated;
   }
 
@@ -164,7 +186,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
     syllabusTopic: incoming.syllabusTopic || 'Current Affairs & Policy',
     seedKeywords: safeSeeds,
     prelimsFacts: safePrelims,
-    mcqs: safeMcqs,
+    mcqs: dedupMcqs([], safeMcqs),
     mainsFramework: safeMains,
     valueAdd: safeValueAdd,
     sources: safeSources,
@@ -177,6 +199,7 @@ export async function upsertEvergreenNote(incoming: Omit<EvergreenNote, 'id' | '
   };
   created.interlinks = computeInterlinks(created, all);
   await db.notes.put(created);
+  await syncBidirectionalLinks(created);
   return created;
 }
 
@@ -194,11 +217,45 @@ export async function exportFullBackupJson(): Promise<string> {
   );
 }
 
-export async function importFullBackupJson(jsonText: string): Promise<number> {
-  const parsed = JSON.parse(jsonText) as { notes?: EvergreenNote[] };
-  if (!Array.isArray(parsed.notes)) {
+export function validateBackupPayload(jsonText: string): EvergreenNote[] {
+  const parsed = JSON.parse(jsonText) as { notes?: unknown[] };
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.notes)) {
     throw new Error('Invalid backup JSON: missing notes array.');
   }
-  await db.notes.bulkPut(parsed.notes);
-  return parsed.notes.length;
+  const validated: EvergreenNote[] = [];
+  for (const item of parsed.notes) {
+    if (!item || typeof item !== 'object') {
+      throw new Error('Invalid backup JSON: malformed note entry.');
+    }
+    const n = item as Partial<EvergreenNote>;
+    if (
+      typeof n.id !== 'string' ||
+      !n.id.trim() ||
+      typeof n.title !== 'string' ||
+      !n.title.trim() ||
+      typeof n.gsPaper !== 'string' ||
+      !Array.isArray(n.prelimsFacts) ||
+      !n.mainsFramework ||
+      typeof n.mainsFramework !== 'object'
+    ) {
+      throw new Error(`Invalid backup JSON: note "${n.title || n.id || 'unknown'}" failed schema validation.`);
+    }
+    validated.push(n as EvergreenNote);
+  }
+  return validated;
+}
+
+export async function importFullBackupJson(jsonText: string): Promise<number> {
+  const validated = validateBackupPayload(jsonText);
+  const snapshot = await db.notes.toArray();
+  try {
+    await db.notes.bulkPut(validated);
+    return validated.length;
+  } catch (err) {
+    await db.notes.clear();
+    if (snapshot.length > 0) {
+      await db.notes.bulkPut(snapshot);
+    }
+    throw err;
+  }
 }

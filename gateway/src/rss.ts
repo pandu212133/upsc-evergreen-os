@@ -33,43 +33,133 @@ interface SyllabusRule {
 }
 
 /**
- * Frozen seed keywords prevent snowball topic drift during multi-source clustering.
+ * Frozen seed keywords matched with strict word boundaries (\b...\b)
+ * so substrings like "ai" in "train" or "un" in "Sunday" never false-trigger.
  */
 export const SYLLABUS_RULES: SyllabusRule[] = [
   {
     gsPaper: 'GS-II',
     topic: 'Polity, Constitution & Governance',
-    frozenSeeds: ['supreme court', 'constitution', 'parliament', 'governor', 'election', 'bill', 'act', 'judiciary', 'fundamental rights', 'federalism', 'tribunal', 'law commission'],
+    frozenSeeds: [
+      'supreme court',
+      'constitution',
+      'parliament',
+      'governor',
+      'election commission',
+      'ordinance',
+      'judiciary',
+      'fundamental rights',
+      'federalism',
+      'tribunal',
+      'law commission',
+      'lok sabha',
+      'rajya sabha',
+      'bill',
+    ],
   },
   {
     gsPaper: 'GS-II',
     topic: 'International Relations & Diplomacy',
-    frozenSeeds: ['india', 'bilateral', 'summit', 'un', 'brics', 'quad', 'g20', 'asean', 'treaty', 'foreign', 'mea', 'indo-pacific', 'diplomatic'],
+    frozenSeeds: [
+      'bilateral',
+      'united nations',
+      'brics',
+      'quad',
+      'g20',
+      'asean',
+      'treaty',
+      'foreign policy',
+      'mea',
+      'indo-pacific',
+      'diplomatic',
+      'summit',
+    ],
   },
   {
     gsPaper: 'GS-III',
     topic: 'Economy, Monetary Policy & Banking',
-    frozenSeeds: ['rbi', 'repo', 'inflation', 'gdp', 'fiscal', 'sebi', 'upi', 'banking', 'rupee', 'budget', 'gst', 'export', 'import', 'fdi', 'msme'],
+    frozenSeeds: [
+      'rbi',
+      'repo rate',
+      'inflation',
+      'monetary policy',
+      'gdp',
+      'fiscal',
+      'sebi',
+      'upi',
+      'digital banking',
+      'rupee',
+      'union budget',
+      'gst',
+      'fdi',
+      'msme',
+      'banking',
+    ],
   },
   {
     gsPaper: 'GS-III',
     topic: 'Environment, Climate & Biodiversity',
-    frozenSeeds: ['climate', 'cop', 'biodiversity', 'carbon', 'renewable', 'solar', 'hydrogen', 'wildlife', 'forest', 'wetland', 'pollution', 'moefcc', 'net zero'],
+    frozenSeeds: [
+      'climate change',
+      'cop29',
+      'cop30',
+      'biodiversity',
+      'carbon',
+      'renewable energy',
+      'green hydrogen',
+      'wildlife',
+      'forest',
+      'wetland',
+      'ramsar',
+      'moefcc',
+      'net zero',
+    ],
   },
   {
     gsPaper: 'GS-III',
     topic: 'Science, Space, AI & Security',
-    frozenSeeds: ['isro', 'space', 'satellite', 'artificial intelligence', 'ai', 'quantum', 'cyber', 'semiconductor', 'drdo', 'defence', 'biotech', 'nuclear'],
+    frozenSeeds: [
+      'isro',
+      'satellite',
+      'artificial intelligence',
+      'quantum',
+      'cybersecurity',
+      'semiconductor',
+      'drdo',
+      'defence',
+      'biotech',
+      'nuclear',
+    ],
   },
   {
     gsPaper: 'GS-I',
     topic: 'History, Culture, Society & Geography',
-    frozenSeeds: ['heritage', 'unesco', 'archaeology', 'monsoon', 'cyclone', 'earthquake', 'tribal', 'women', 'census', 'urbanization', 'temple', 'gi tag'],
+    frozenSeeds: [
+      'unesco',
+      'archaeology',
+      'monsoon',
+      'cyclone',
+      'earthquake',
+      'tribal',
+      'census',
+      'urbanization',
+      'gi tag',
+      'heritage',
+    ],
   },
   {
     gsPaper: 'GS-IV',
     topic: 'Ethics, Integrity & Public Probity',
-    frozenSeeds: ['ethics', 'transparency', 'rti', 'lokpal', 'accountability', 'citizen charter', 'whistleblower', 'compassion', 'governance ethics'],
+    frozenSeeds: [
+      'ethics',
+      'transparency',
+      'rti',
+      'lokpal',
+      'accountability',
+      'citizen charter',
+      'whistleblower',
+      'public probity',
+    ],
   },
 ];
 
@@ -101,6 +191,15 @@ const UPSC_SOURCES = [
   },
 ];
 
+function escapeRegex(str: string): string {
+  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function matchesWholeWord(haystack: string, phrase: string): boolean {
+  const re = new RegExp(`\\b${escapeRegex(phrase)}\\b`, 'i');
+  return re.test(haystack);
+}
+
 function extractTag(block: string, tag: string): string {
   const cdataRegex = new RegExp(`<${tag}[^>]*><!\\[CDATA\\[([\\s\\S]*?)\\]\\]><\\/${tag}>`, 'i');
   const cdataMatch = block.match(cdataRegex);
@@ -117,35 +216,39 @@ function cleanFeedText(raw: string): string {
     .trim();
 }
 
-export function classifyUpscTopic(title: string, summary: string, sourceBoost = 0): {
+export function classifyUpscTopic(
+  title: string,
+  summary: string,
+  sourceBoost = 0
+): {
   gsPaper: GsPaper;
   syllabusTopic: string;
   matchedSeeds: string[];
   relevanceScore: number;
 } {
-  const haystack = `${title} ${summary}`.toLowerCase();
+  const haystack = `${title} ${summary}`;
   let bestRule = SYLLABUS_RULES[0];
   let bestMatches: string[] = [];
 
   for (const rule of SYLLABUS_RULES) {
-    const matches = rule.frozenSeeds.filter((seed) => haystack.includes(seed));
+    const matches = rule.frozenSeeds.filter((seed) => matchesWholeWord(haystack, seed));
     if (matches.length > bestMatches.length) {
       bestMatches = matches;
       bestRule = rule;
     }
   }
 
-  const baseScore = bestMatches.length > 0 ? 5 + Math.min(3, bestMatches.length) : 4;
-  const relevanceScore = Math.min(10, baseScore + sourceBoost);
-
   if (bestMatches.length === 0) {
     return {
       gsPaper: 'Prelims',
-      syllabusTopic: 'General Current Affairs & Facts',
+      syllabusTopic: 'General / Unmapped',
       matchedSeeds: [],
-      relevanceScore,
+      relevanceScore: Math.min(4, 2 + sourceBoost),
     };
   }
+
+  const baseScore = 5 + Math.min(3, bestMatches.length);
+  const relevanceScore = Math.min(10, baseScore + sourceBoost);
 
   return {
     gsPaper: bestRule.gsPaper,
@@ -155,11 +258,26 @@ export function classifyUpscTopic(title: string, summary: string, sourceBoost = 
   };
 }
 
-export function parseRssXml(xml: string, sourceName: string, sourceBoost = 0): FeedItem[] {
+export function isWithinMaxAge(pubDateStr: string, maxAgeDays = 7, nowMs = Date.now()): boolean {
+  const parsedMs = Date.parse(pubDateStr);
+  if (!Number.isFinite(parsedMs)) return false;
+  const ageMs = nowMs - parsedMs;
+  if (ageMs < -24 * 60 * 60 * 1000) return false;
+  return ageMs <= maxAgeDays * 24 * 60 * 60 * 1000;
+}
+
+export function parseRssXml(
+  xml: string,
+  sourceName: string,
+  sourceBoost = 0,
+  options: { maxAgeDays?: number; nowMs?: number } = {}
+): FeedItem[] {
   const items: FeedItem[] = [];
+  const maxAgeDays = options.maxAgeDays ?? 7;
+  const nowMs = options.nowMs ?? Date.now();
   const itemMatches = xml.match(/<(item|entry)[\s>][\s\S]*?<\/\1>/gi) || [];
 
-  for (const block of itemMatches.slice(0, 12)) {
+  for (const block of itemMatches.slice(0, 15)) {
     const rawTitle = extractTag(block, 'title');
     const title = cleanFeedText(rawTitle);
     if (!title || title.length < 10) continue;
@@ -172,9 +290,13 @@ export function parseRssXml(xml: string, sourceName: string, sourceBoost = 0): F
     url = decodeHtmlEntities(url).trim();
     if (!url.startsWith('http')) continue;
 
+    const pubDate = extractTag(block, 'pubDate') || extractTag(block, 'updated') || '';
+    if (pubDate && !isWithinMaxAge(pubDate, maxAgeDays, nowMs)) {
+      continue;
+    }
+
     const rawDesc = extractTag(block, 'description') || extractTag(block, 'summary') || '';
     const summary = cleanFeedText(rawDesc).slice(0, 420);
-    const pubDate = extractTag(block, 'pubDate') || extractTag(block, 'updated') || new Date().toISOString();
 
     const classification = classifyUpscTopic(title, summary, sourceBoost);
     const id = `${sourceName.slice(0, 6).toLowerCase().replace(/[^a-z0-9]/g, '')}-${Math.abs(
@@ -187,7 +309,7 @@ export function parseRssXml(xml: string, sourceName: string, sourceBoost = 0): F
       summary: summary || title,
       url,
       source: sourceName,
-      publishedAt: pubDate,
+      publishedAt: pubDate || new Date(nowMs).toISOString(),
       gsPaper: classification.gsPaper,
       syllabusTopic: classification.syllabusTopic,
       relevanceScore: classification.relevanceScore,
@@ -199,8 +321,9 @@ export function parseRssXml(xml: string, sourceName: string, sourceBoost = 0): F
 }
 
 /**
- * Anti-snowball clustering: groups items strictly by frozen seed keyword overlap,
- * never expanding cluster keywords dynamically, and computes cross-topic interlinks (>= 2 shared seeds).
+ * Anti-snowball clustering:
+ * Requires >= 2 shared specific seed keywords and Jaccard >= 0.5
+ * so distinct subtopics like "RBI inflation" and "RBI digital banking" stay separate.
  */
 export function clusterFeedItems(items: FeedItem[]): TopicCluster[] {
   const clusters: TopicCluster[] = [];
@@ -211,7 +334,10 @@ export function clusterFeedItems(items: FeedItem[]): TopicCluster[] {
     for (const cluster of clusters) {
       if (cluster.gsPaper !== item.gsPaper) continue;
       const overlap = item.seedKeywords.filter((kw) => cluster.seedKeywords.includes(kw));
-      if (overlap.length >= 2 || (overlap.length === 1 && cluster.syllabusTopic === item.syllabusTopic)) {
+      const unionSize = new Set([...cluster.seedKeywords, ...item.seedKeywords]).size;
+      const jaccard = unionSize > 0 ? overlap.length / unionSize : 0;
+
+      if (overlap.length >= 2 && jaccard >= 0.5) {
         targetCluster = cluster;
         break;
       }
@@ -229,14 +355,13 @@ export function clusterFeedItems(items: FeedItem[]): TopicCluster[] {
         gsPaper: item.gsPaper,
         syllabusTopic: item.syllabusTopic,
         relevanceScore: item.relevanceScore,
-        seedKeywords: [...item.seedKeywords], // frozen at creation
+        seedKeywords: [...item.seedKeywords],
         interlinks: [],
         items: [item],
       });
     }
   }
 
-  // Compute meaningful cross-topic interlinks (>= 2 shared domain keywords)
   for (let i = 0; i < clusters.length; i++) {
     for (let j = 0; j < clusters.length; j++) {
       if (i === j) continue;
@@ -255,10 +380,13 @@ export async function fetchAllUpscFeeds(): Promise<{
   clusters: TopicCluster[];
   totalItems: number;
   sourcesChecked: number;
+  failedSources: string[];
 }> {
+  const failedSources: string[] = [];
   const results = await Promise.allSettled(
     UPSC_SOURCES.map(async (src) => {
       const res = await fetch(src.url, {
+        signal: AbortSignal.timeout(8000),
         headers: {
           'User-Agent': 'UPSC-Evergreen-OS/1.0',
           Accept: 'application/rss+xml, application/xml, text/xml',
@@ -271,11 +399,13 @@ export async function fetchAllUpscFeeds(): Promise<{
   );
 
   const allItems: FeedItem[] = [];
-  for (const r of results) {
+  results.forEach((r, idx) => {
     if (r.status === 'fulfilled') {
       allItems.push(...r.value);
+    } else {
+      failedSources.push(UPSC_SOURCES[idx].name);
     }
-  }
+  });
 
   const clusters = clusterFeedItems(allItems);
   return {
@@ -283,5 +413,6 @@ export async function fetchAllUpscFeeds(): Promise<{
     clusters: clusters.slice(0, 35),
     totalItems: allItems.length,
     sourcesChecked: UPSC_SOURCES.length,
+    failedSources,
   };
 }
