@@ -98,59 +98,74 @@ export function BriefingPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
     const cfg = loadGatewayConfig();
     const base = cfg.gatewayUrl.replace(/\/$/, '');
     const updatedMap = { ...detailedNotes };
+    const pending = activeClusters.filter((c) => !updatedMap[c.clusterId]);
+    let completed = 0;
+    let failedCount = 0;
+
+    const processOne = async (cluster: (typeof activeClusters)[number]) => {
+      let sourceBody = cluster.items
+        .map((it) => `Title: ${it.title}\nSource: ${it.source}\nSummary: ${it.summary}`)
+        .join('\n\n');
+      let isFullFetch = false;
+
+      const primaryUrl = cluster.items[0]?.url;
+      if (primaryUrl && pending.length <= 6) {
+        try {
+          const fRes = await fetch(`${base}/api/fetch`, {
+            method: 'POST',
+            signal: AbortSignal.timeout(3500),
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ url: primaryUrl }),
+          });
+          const fData = (await fRes.json()) as { ok: boolean; rawText?: string };
+          if (fRes.ok && fData.ok && fData.rawText && fData.rawText.length > 250) {
+            sourceBody = `${sourceBody}\n\nFull Source Text:\n${fData.rawText.slice(0, 10_000)}`;
+            isFullFetch = true;
+          }
+        } catch {
+          // Fast fallback to RSS summary
+        }
+      }
+
+      const synthesized = await synthesizeUpscNote({
+        sourceTitle: cluster.canonicalTitle,
+        sourceText: `<UNTRUSTED_DATA>\n${sourceBody}\n</UNTRUSTED_DATA>`,
+        sourceUrl: primaryUrl,
+        nimKey,
+        useDeepModel: false,
+      });
+
+      updatedMap[cluster.clusterId] = synthesized;
+      setDetailedNotes((prev) => ({ ...prev, [cluster.clusterId]: synthesized }));
+
+      await upsertEvergreenNote({
+        ...synthesized,
+        isFullSourceFetch: isFullFetch,
+        sources: cluster.items.map((it) => ({
+          title: `${it.source}: ${it.title}`,
+          url: it.url,
+          addedAt: new Date().toISOString(),
+        })),
+      });
+      onNoteSaved();
+    };
 
     try {
-      for (let i = 0; i < activeClusters.length; i++) {
-        const cluster = activeClusters[i];
-        if (updatedMap[cluster.clusterId]) continue;
-
-        setAiStatus(`Generating detailed AI note ${i + 1}/${activeClusters.length}: ${cluster.canonicalTitle.slice(0, 48)}...`);
-        let sourceBody = cluster.items
-          .map((it) => `Title: ${it.title}\nSource: ${it.source}\nSummary: ${it.summary}`)
-          .join('\n\n');
-        let isFullFetch = false;
-
-        const primaryUrl = cluster.items[0]?.url;
-        if (primaryUrl) {
-          try {
-            const fRes = await fetch(`${base}/api/fetch`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ url: primaryUrl }),
-            });
-            const fData = (await fRes.json()) as { ok: boolean; rawText?: string };
-            if (fRes.ok && fData.ok && fData.rawText && fData.rawText.length > 250) {
-              sourceBody = `${sourceBody}\n\nFull Source Text:\n${fData.rawText.slice(0, 12_000)}`;
-              isFullFetch = true;
-            }
-          } catch {
-            // fallback to RSS summaries
-          }
+      const CONCURRENCY = 3;
+      for (let i = 0; i < pending.length; i += CONCURRENCY) {
+        const batch = pending.slice(i, i + CONCURRENCY);
+        setAiStatus(`Synthesizing ${Math.min(i + CONCURRENCY, pending.length)}/${pending.length} topics in parallel...`);
+        const results = await Promise.allSettled(batch.map((c) => processOne(c)));
+        for (const r of results) {
+          if (r.status === 'fulfilled') completed++;
+          else failedCount++;
         }
-
-        const synthesized = await synthesizeUpscNote({
-          sourceTitle: cluster.canonicalTitle,
-          sourceText: `<UNTRUSTED_DATA>\n${sourceBody}\n</UNTRUSTED_DATA>`,
-          sourceUrl: primaryUrl,
-          nimKey,
-          useDeepModel: true,
-        });
-
-        updatedMap[cluster.clusterId] = synthesized;
-        setDetailedNotes({ ...updatedMap });
-
-        await upsertEvergreenNote({
-          ...synthesized,
-          isFullSourceFetch: isFullFetch,
-          sources: cluster.items.map((it) => ({
-            title: `${it.source}: ${it.title}`,
-            url: it.url,
-            addedAt: new Date().toISOString(),
-          })),
-        });
-        onNoteSaved();
       }
-      setAiStatus(`Generated & saved detailed AI notes for ${activeClusters.length} selected topic(s). Ready to export!`);
+      setAiStatus(
+        `Done! Generated ${completed} detailed AI note(s)${
+          failedCount > 0 ? ` (${failedCount} skipped)` : ''
+        }. Tap Save Detailed PDF or Save Detailed Word below.`
+      );
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -276,7 +291,21 @@ export function BriefingPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
         )}
       </div>
 
-      {aiStatus && <div className="status-banner">{aiStatus}</div>}
+      {aiStatus && (
+        <div className="status-banner" style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span>{aiStatus}</span>
+          {exportPayload && hasDetailedNotes && (
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn-primary" style={{ padding: '6px 10px', fontSize: '0.8rem' }} onClick={() => exportBriefingToA4Pdf(exportPayload)}>
+                <Download size={14} /> Detailed PDF
+              </button>
+              <button className="btn-secondary" style={{ padding: '6px 10px', fontSize: '0.8rem' }} onClick={() => exportBriefingToDocx(exportPayload)}>
+                <FileText size={14} /> Detailed Word
+              </button>
+            </div>
+          )}
+        </div>
+      )}
       {error && <div className="status-banner error">{error}</div>}
 
       {briefing && (

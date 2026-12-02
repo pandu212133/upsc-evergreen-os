@@ -328,6 +328,14 @@ export default {
       }
 
       let model = body.model || 'meta/llama-3.1-8b-instruct';
+      if (/translate|riva|embed|rerank|guard/i.test(model)) {
+        try {
+          const discovered = await discoverNimModels(nimBase, key);
+          model = discovered.recommendedFast;
+        } catch {
+          model = 'meta/llama-3.1-8b-instruct';
+        }
+      }
       let res = await fetchNimWithBackoff(`${nimBase}/chat/completions`, {
         method: 'POST',
         headers: {
@@ -385,8 +393,40 @@ export default {
       if (body.expectJson) {
         try {
           const parsed = parseResilientJson(rawContent, reasoning);
-          return jsonResponse({ ok: true, model, json: parsed, raw: stripThinkAndFences(rawContent) }, 200, origin);
+          return jsonResponse({ ok: true, model, json: parsed, raw: stripThinkAndFences(rawContent) }, 200, origin, env);
         } catch (err) {
+          // Retry once with a stronger discovered instruct model if the first model failed JSON
+          try {
+            const discovered = await discoverNimModels(nimBase, key);
+            const stronger = discovered.recommendedDeep !== model ? discovered.recommendedDeep : discovered.recommendedFast;
+            if (stronger && stronger !== model) {
+              const retryRes = await fetchNimWithBackoff(`${nimBase}/chat/completions`, {
+                method: 'POST',
+                headers: {
+                  Authorization: `Bearer ${key}`,
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  model: stronger,
+                  messages: body.messages,
+                  max_tokens: Math.min(body.maxTokens || 2400, 4096),
+                  temperature: 0.15,
+                }),
+              });
+              if (retryRes.ok) {
+                const retryData = (await retryRes.json()) as {
+                  choices?: Array<{ message?: { content?: string; reasoning_content?: string } }>;
+                };
+                const rRaw = retryData.choices?.[0]?.message?.content || '';
+                const rReason = retryData.choices?.[0]?.message?.reasoning_content || '';
+                const parsedRetry = parseResilientJson(rRaw, rReason);
+                return jsonResponse({ ok: true, model: stronger, json: parsedRetry, raw: stripThinkAndFences(rRaw) }, 200, origin, env);
+              }
+            }
+          } catch {
+            // fall through to diagnostic 422
+          }
+
           const preview = stripThinkAndFences(rawContent || reasoning).slice(0, 140);
           return jsonResponse(
             {
