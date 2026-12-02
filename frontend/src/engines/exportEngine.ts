@@ -5,6 +5,7 @@
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import { jsPDF } from 'jspdf';
 import type { DigestCluster, EvergreenNote } from '../db/database';
+import type { SynthesizedNotePayload } from './aiEngine';
 
 export interface BriefingPayload {
   date: string;
@@ -15,6 +16,7 @@ export interface BriefingPayload {
   totalItems: number;
   sourcesChecked: number;
   failedSources: string[];
+  detailedNotes?: Record<string, SynthesizedNotePayload>;
 }
 
 /**
@@ -313,6 +315,40 @@ export function exportBriefingToA4Pdf(briefing: BriefingPayload): void {
       pdf.textWithLink(sanitizePdfText(`Source: ${item.source}`), margin + 4, y, { url: item.url });
       y += 6;
     }
+
+    const detail = briefing.detailedNotes?.[cluster.clusterId];
+    if (detail) {
+      const writeDetailBlock = (label: string, lines: string[]) => {
+        const clean = deduplicateConsecutiveLines(lines.map(sanitizePdfText));
+        if (clean.length === 0) return;
+        ensureSpace(10);
+        pdf.setFont('helvetica', 'bold');
+        pdf.setFontSize(8.8);
+        pdf.setTextColor(30, 58, 138);
+        pdf.text(label, margin + 2, y);
+        y += 4.5;
+        pdf.setFont('helvetica', 'normal');
+        pdf.setFontSize(8.6);
+        pdf.setTextColor(30, 41, 59);
+        for (const line of clean) {
+          const wrapped = pdf.splitTextToSize(`- ${line}`, contentWidth - 6) as string[];
+          ensureSpace(wrapped.length * 4.2 + 2);
+          pdf.text(wrapped, margin + 4, y);
+          y += wrapped.length * 4.2 + 1;
+        }
+      };
+
+      writeDetailBlock('PRELIMS FACTS:', detail.prelimsFacts);
+      if (detail.mainsFramework.introHook) {
+        writeDetailBlock('MAINS INTRO:', [detail.mainsFramework.introHook]);
+      }
+      writeDetailBlock('CORE ARGUMENTS:', detail.mainsFramework.coreArguments);
+      writeDetailBlock('DATA & CASES:', detail.mainsFramework.dataAndCases);
+      writeDetailBlock('WAY FORWARD:', detail.mainsFramework.wayForward);
+      if (detail.mainsFramework.modelAnswer150) {
+        writeDetailBlock('MODEL ANSWER (150W):', [detail.mainsFramework.modelAnswer150]);
+      }
+    }
     y += 2;
   }
 
@@ -360,6 +396,47 @@ export async function exportBriefingToDocx(briefing: BriefingPayload): Promise<v
         new Paragraph({ text: item.summary }),
         new Paragraph({ text: `Source: ${item.source} — ${item.url}` })
       );
+    }
+    const detail = briefing.detailedNotes?.[cluster.clusterId];
+    if (detail) {
+      if (detail.prelimsFacts.length > 0) {
+        children.push(
+          new Paragraph({ children: [new TextRun({ text: 'Prelims Facts:', bold: true })] }),
+          ...detail.prelimsFacts.map((f) => new Paragraph({ text: `• ${f}` }))
+        );
+      }
+      if (detail.mainsFramework.introHook) {
+        children.push(
+          new Paragraph({
+            children: [
+              new TextRun({ text: 'Mains Intro: ', bold: true }),
+              new TextRun({ text: detail.mainsFramework.introHook }),
+            ],
+          })
+        );
+      }
+      if (detail.mainsFramework.coreArguments.length > 0) {
+        children.push(
+          new Paragraph({ children: [new TextRun({ text: 'Core Arguments:', bold: true })] }),
+          ...detail.mainsFramework.coreArguments.map((a) => new Paragraph({ text: `• ${a}` }))
+        );
+      }
+      if (detail.mainsFramework.wayForward.length > 0) {
+        children.push(
+          new Paragraph({ children: [new TextRun({ text: 'Way Forward:', bold: true })] }),
+          ...detail.mainsFramework.wayForward.map((w) => new Paragraph({ text: `• ${w}` }))
+        );
+      }
+      if (detail.mainsFramework.modelAnswer150) {
+        children.push(
+          new Paragraph({
+            children: [
+              new TextRun({ text: '150-Word Model Answer: ', bold: true }),
+              new TextRun({ text: detail.mainsFramework.modelAnswer150 }),
+            ],
+          })
+        );
+      }
     }
   }
 

@@ -1,6 +1,7 @@
-import { CalendarClock, Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
+import { CalendarClock, CheckSquare, Download, ExternalLink, FileText, RefreshCw, Sparkles, Square } from 'lucide-react';
 import { useState } from 'react';
-import type { GsPaper } from '../db/database';
+import { upsertEvergreenNote, type GsPaper } from '../db/database';
+import { synthesizeUpscNote, type SynthesizedNotePayload } from '../engines/aiEngine';
 import {
   exportBriefingToA4Pdf,
   exportBriefingToDocx,
@@ -9,6 +10,13 @@ import {
 import { loadGatewayConfig } from '../engines/vault';
 
 const PAPERS: Array<GsPaper | 'ALL'> = ['ALL', 'GS-I', 'GS-II', 'GS-III', 'GS-IV', 'Prelims'];
+const YIELD_OPTIONS = [1, 5, 6, 7, 8, 9];
+
+interface Props {
+  nimKey: string | null;
+  onOpenVault: () => void;
+  onNoteSaved: () => void;
+}
 
 function getYesterdayIstDate(): string {
   const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -16,19 +24,22 @@ function getYesterdayIstDate(): string {
   return istNow.toISOString().slice(0, 10);
 }
 
-export function BriefingPage() {
+export function BriefingPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [date, setDate] = useState<string>(getYesterdayIstDate);
   const [windowType, setWindowType] = useState<'06-18' | '18-06'>('06-18');
   const [briefing, setBriefing] = useState<BriefingPayload | null>(null);
   const [gsFilter, setGsFilter] = useState<GsPaper | 'ALL'>('ALL');
   const [sortBy, setSortBy] = useState<'yield' | 'latest'>('yield');
-  const [highYieldOnly, setHighYieldOnly] = useState(false);
+  const [minYield, setMinYield] = useState<number>(1);
+  const [selectedIds, setSelectedIds] = useState<Record<string, boolean>>({});
+  const [detailedNotes, setDetailedNotes] = useState<Record<string, SynthesizedNotePayload>>({});
   const [loading, setLoading] = useState(false);
+  const [aiStatus, setAiStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const visibleClusters = (briefing?.clusters || [])
     .filter((c) => (gsFilter === 'ALL' ? true : c.gsPaper === gsFilter))
-    .filter((c) => (!highYieldOnly ? true : c.relevanceScore >= 7))
+    .filter((c) => c.relevanceScore >= minYield)
     .slice()
     .sort((a, b) => {
       if (sortBy === 'yield') return b.relevanceScore - a.relevanceScore;
@@ -37,17 +48,22 @@ export function BriefingPage() {
       return timeB - timeA;
     });
 
+  const activeClusters = visibleClusters.filter((c) => selectedIds[c.clusterId] !== false);
+  const hasDetailedNotes = activeClusters.some((c) => Boolean(detailedNotes[c.clusterId]));
+
   const exportPayload: BriefingPayload | null = briefing
     ? {
         ...briefing,
-        clusters: visibleClusters,
-        totalItems: visibleClusters.reduce((acc, c) => acc + c.items.length, 0),
+        clusters: activeClusters,
+        totalItems: activeClusters.reduce((acc, c) => acc + c.items.length, 0),
+        detailedNotes,
       }
     : null;
 
   async function fetchBriefing() {
     setLoading(true);
     setError(null);
+    setAiStatus(null);
     try {
       const cfg = loadGatewayConfig();
       const res = await fetch(`${cfg.gatewayUrl.replace(/\/$/, '')}/api/briefing`, {
@@ -60,11 +76,92 @@ export function BriefingPage() {
         throw new Error(data.error || `HTTP ${res.status}`);
       }
       setBriefing(data);
+      const defaults: Record<string, boolean> = {};
+      for (const c of data.clusters) defaults[c.clusterId] = true;
+      setSelectedIds(defaults);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setLoading(false);
     }
+  }
+
+  async function generateDetailedNotesForSelected() {
+    if (!nimKey) {
+      onOpenVault();
+      return;
+    }
+    if (activeClusters.length === 0) return;
+
+    setLoading(true);
+    setError(null);
+    const cfg = loadGatewayConfig();
+    const base = cfg.gatewayUrl.replace(/\/$/, '');
+    const updatedMap = { ...detailedNotes };
+
+    try {
+      for (let i = 0; i < activeClusters.length; i++) {
+        const cluster = activeClusters[i];
+        if (updatedMap[cluster.clusterId]) continue;
+
+        setAiStatus(`Generating detailed AI note ${i + 1}/${activeClusters.length}: ${cluster.canonicalTitle.slice(0, 48)}...`);
+        let sourceBody = cluster.items
+          .map((it) => `Title: ${it.title}\nSource: ${it.source}\nSummary: ${it.summary}`)
+          .join('\n\n');
+        let isFullFetch = false;
+
+        const primaryUrl = cluster.items[0]?.url;
+        if (primaryUrl) {
+          try {
+            const fRes = await fetch(`${base}/api/fetch`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ url: primaryUrl }),
+            });
+            const fData = (await fRes.json()) as { ok: boolean; rawText?: string };
+            if (fRes.ok && fData.ok && fData.rawText && fData.rawText.length > 250) {
+              sourceBody = `${sourceBody}\n\nFull Source Text:\n${fData.rawText.slice(0, 12_000)}`;
+              isFullFetch = true;
+            }
+          } catch {
+            // fallback to RSS summaries
+          }
+        }
+
+        const synthesized = await synthesizeUpscNote({
+          sourceTitle: cluster.canonicalTitle,
+          sourceText: `<UNTRUSTED_DATA>\n${sourceBody}\n</UNTRUSTED_DATA>`,
+          sourceUrl: primaryUrl,
+          nimKey,
+          useDeepModel: true,
+        });
+
+        updatedMap[cluster.clusterId] = synthesized;
+        setDetailedNotes({ ...updatedMap });
+
+        await upsertEvergreenNote({
+          ...synthesized,
+          isFullSourceFetch: isFullFetch,
+          sources: cluster.items.map((it) => ({
+            title: `${it.source}: ${it.title}`,
+            url: it.url,
+            addedAt: new Date().toISOString(),
+          })),
+        });
+        onNoteSaved();
+      }
+      setAiStatus(`Generated & saved detailed AI notes for ${activeClusters.length} selected topic(s). Ready to export!`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function toggleAllVisible(checked: boolean) {
+    const next = { ...selectedIds };
+    for (const c of visibleClusters) next[c.clusterId] = checked;
+    setSelectedIds(next);
   }
 
   return (
@@ -76,7 +173,7 @@ export function BriefingPage() {
               <CalendarClock size={18} /> 12-Hour Official UPSC Briefing
             </h2>
             <p className="muted" style={{ margin: '4px 0 0' }}>
-              Pulls PIB, RBI, PRS, MEA, Supreme Court, MoEFCC, ISRO, NITI Aayog, SEBI &amp; AP Govt for any 12h IST window.
+              Select your date, 12h IST window, minimum Yield score, and export either <strong>Headlines Only</strong> or <strong>Detailed AI Notes</strong>.
             </p>
           </div>
         </div>
@@ -107,15 +204,22 @@ export function BriefingPage() {
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
           <button className="btn-primary" onClick={fetchBriefing} disabled={loading}>
-            <RefreshCw size={15} /> {loading ? 'Fetching 12h Official News...' : 'Generate 12h Briefing'}
+            <RefreshCw size={15} /> {loading ? 'Working...' : 'Generate 12h Briefing'}
           </button>
+
+          {activeClusters.length > 0 && (
+            <button className="btn-primary" onClick={generateDetailedNotesForSelected} disabled={loading}>
+              <Sparkles size={15} /> Generate Detailed AI Notes ({activeClusters.length})
+            </button>
+          )}
+
           {exportPayload && exportPayload.clusters.length > 0 && (
             <>
               <button className="btn-secondary" onClick={() => exportBriefingToA4Pdf(exportPayload)}>
-                <Download size={15} /> Save as A4 PDF
+                <Download size={15} /> {hasDetailedNotes ? 'Save Detailed PDF' : 'Save Headlines PDF'}
               </button>
               <button className="btn-secondary" onClick={() => exportBriefingToDocx(exportPayload)}>
-                <FileText size={15} /> Save as Word (.docx)
+                <FileText size={15} /> {hasDetailedNotes ? 'Save Detailed Word' : 'Save Headlines Word'}
               </button>
             </>
           )}
@@ -134,6 +238,20 @@ export function BriefingPage() {
                 </button>
               ))}
             </div>
+
+            <div className="pill-row" style={{ marginBottom: 8 }}>
+              <span className="muted" style={{ fontSize: '0.8rem', alignSelf: 'center' }}>Min Yield:</span>
+              {YIELD_OPTIONS.map((y) => (
+                <button
+                  key={y}
+                  className={`filter-pill ${minYield === y ? 'active' : ''}`}
+                  onClick={() => setMinYield(y)}
+                >
+                  {y === 1 ? 'All (1+)' : `${y}+`}
+                </button>
+              ))}
+            </div>
+
             <div className="pill-row" style={{ marginBottom: 0 }}>
               <button
                 className={`filter-pill ${sortBy === 'yield' ? 'active' : ''}`}
@@ -147,81 +265,116 @@ export function BriefingPage() {
               >
                 Sort: Latest First
               </button>
-              <button
-                className={`filter-pill ${highYieldOnly ? 'active' : ''}`}
-                onClick={() => setHighYieldOnly((v) => !v)}
-              >
-                High Yield Only (7+)
+              <button className="filter-pill" onClick={() => toggleAllVisible(true)}>
+                Select All ({visibleClusters.length})
+              </button>
+              <button className="filter-pill" onClick={() => toggleAllVisible(false)}>
+                Deselect All
               </button>
             </div>
           </>
         )}
       </div>
 
+      {aiStatus && <div className="status-banner">{aiStatus}</div>}
       {error && <div className="status-banner error">{error}</div>}
 
       {briefing && (
         <div className="status-banner">
           <strong>{briefing.date}</strong> ({briefing.window === '06-18' ? '6 AM – 6 PM IST' : '6 PM – 6 AM IST'}):{' '}
-          Found <strong>{briefing.totalItems}</strong> items across <strong>{briefing.clusters.length}</strong> topics
-          ({briefing.sourcesChecked} official/policy sources checked
-          {briefing.failedSources.length > 0 ? `; unavailable: ${briefing.failedSources.join(', ')}` : ''}).
+          Showing <strong>{visibleClusters.length}</strong> topics ({activeClusters.length} selected for export/AI)
+          from {briefing.sourcesChecked} official/policy sources.
         </div>
       )}
 
-      {briefing && briefing.clusters.length === 0 && (
-        <div className="card">
-          <p className="muted" style={{ margin: 0 }}>
-            No official RSS items published strictly inside this 12-hour window ({briefing.date}{' '}
-            {briefing.window === '06-18' ? '6 AM–6 PM IST' : '6 PM–6 AM IST'}). Try switching to the other 12h window or today&apos;s date.
-          </p>
-        </div>
-      )}
-
-      {visibleClusters.map((cluster) => (
-        <div key={cluster.clusterId} className="card">
-          <div className="card-header">
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              <span className="badge">{cluster.gsPaper}</span>
-              <span className="badge success">Yield {cluster.relevanceScore}/10</span>
-              <span className="badge warning">{cluster.syllabusTopic}</span>
+      {visibleClusters.map((cluster) => {
+        const isChecked = selectedIds[cluster.clusterId] !== false;
+        const detail = detailedNotes[cluster.clusterId];
+        return (
+          <div
+            key={cluster.clusterId}
+            className="card"
+            style={{ opacity: isChecked ? 1 : 0.6 }}
+          >
+            <div className="card-header">
+              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+                <button
+                  className="btn-secondary"
+                  style={{ padding: '4px 8px' }}
+                  onClick={() =>
+                    setSelectedIds((prev) => ({ ...prev, [cluster.clusterId]: !isChecked }))
+                  }
+                  title={isChecked ? 'Deselect topic' : 'Select topic'}
+                >
+                  {isChecked ? <CheckSquare size={15} /> : <Square size={15} />}
+                </button>
+                <span className="badge">{cluster.gsPaper}</span>
+                <span className="badge success">Yield {cluster.relevanceScore}/10</span>
+                <span className="badge warning">{cluster.syllabusTopic}</span>
+                {detail && <span className="badge success">Detailed AI Note Ready</span>}
+              </div>
             </div>
-          </div>
-          <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>{cluster.canonicalTitle}</h3>
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-            {cluster.items.map((item) => (
-              <div
-                key={item.id}
-                style={{
-                  padding: '8px 10px',
-                  borderRadius: 10,
-                  background: 'var(--surface-2)',
-                  fontSize: '0.86rem',
-                }}
-              >
-                <div style={{ fontWeight: 600 }}>{item.title}</div>
-                <div className="muted" style={{ fontSize: '0.8rem', marginTop: 2 }}>{item.summary}</div>
-                <a
-                  href={item.url}
-                  target="_blank"
-                  rel="noreferrer"
+
+            <h3 style={{ margin: '0 0 8px', fontSize: '1.02rem' }}>{cluster.canonicalTitle}</h3>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {cluster.items.map((item) => (
+                <div
+                  key={item.id}
                   style={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 4,
-                    marginTop: 4,
-                    fontSize: '0.78rem',
-                    color: 'var(--accent)',
-                    textDecoration: 'none',
+                    padding: '8px 10px',
+                    borderRadius: 10,
+                    background: 'var(--surface-2)',
+                    fontSize: '0.86rem',
                   }}
                 >
-                  {item.source} • {new Date(item.publishedAt).toLocaleString()} <ExternalLink size={12} />
-                </a>
+                  <div style={{ fontWeight: 600 }}>{item.title}</div>
+                  <div className="muted" style={{ fontSize: '0.8rem', marginTop: 2 }}>{item.summary}</div>
+                  <a
+                    href={item.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      marginTop: 4,
+                      fontSize: '0.78rem',
+                      color: 'var(--accent)',
+                      textDecoration: 'none',
+                    }}
+                  >
+                    {item.source} • {new Date(item.publishedAt).toLocaleString()} <ExternalLink size={12} />
+                  </a>
+                </div>
+              ))}
+            </div>
+
+            {detail && (
+              <div
+                style={{
+                  marginTop: 10,
+                  padding: 10,
+                  borderRadius: 10,
+                  background: 'var(--accent-soft)',
+                  fontSize: '0.84rem',
+                }}
+              >
+                <div><strong>Prelims Facts:</strong> {detail.prelimsFacts.join(' • ')}</div>
+                {detail.mainsFramework.introHook && (
+                  <div style={{ marginTop: 4 }}><strong>Mains Intro:</strong> {detail.mainsFramework.introHook}</div>
+                )}
+                {detail.mainsFramework.coreArguments.length > 0 && (
+                  <div style={{ marginTop: 4 }}><strong>Core Arguments:</strong> {detail.mainsFramework.coreArguments.join(' • ')}</div>
+                )}
+                {detail.mainsFramework.wayForward.length > 0 && (
+                  <div style={{ marginTop: 4 }}><strong>Way Forward:</strong> {detail.mainsFramework.wayForward.join(' • ')}</div>
+                )}
               </div>
-            ))}
+            )}
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 }

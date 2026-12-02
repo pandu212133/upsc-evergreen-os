@@ -118,7 +118,13 @@ export function App() {
             onNoteSaved={triggerRefresh}
           />
         )}
-        {tab === 'briefing' && <BriefingPage />}
+        {tab === 'briefing' && (
+          <BriefingPage
+            nimKey={nimKey}
+            onOpenVault={() => setTab('settings')}
+            onNoteSaved={triggerRefresh}
+          />
+        )}
         {tab === 'recall' && (
           <RecallPage
             refreshSignal={refreshSignal}
