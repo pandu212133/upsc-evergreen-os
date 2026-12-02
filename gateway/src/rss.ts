@@ -170,59 +170,49 @@ const UPSC_SOURCES = [
     defaultBoost: 2,
   },
   {
-    name: 'PIB India (Policy Index)',
-    url: 'https://news.google.com/rss/search?q=site:pib.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
     name: 'RBI Press Releases',
     url: 'https://www.rbi.org.in/pressreleases_rss.xml',
     defaultBoost: 2,
   },
   {
-    name: 'RBI Policy & Notifications',
-    url: 'https://news.google.com/rss/search?q=site:rbi.org.in&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
-    name: 'PRS Legislative Research',
-    url: 'https://news.google.com/rss/search?q=site:prsindia.org&hl=en-IN&gl=IN&ceid=IN:en',
+    name: 'SEBI Official Releases',
+    url: 'https://www.sebi.gov.in/sebirss.xml',
     defaultBoost: 2,
   },
   {
     name: 'MEA (External Affairs)',
-    url: 'https://news.google.com/rss/search?q=site:mea.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
+    url: 'https://www.mea.gov.in/rss.xml',
     defaultBoost: 2,
   },
   {
-    name: 'Supreme Court & India Code',
-    url: 'https://news.google.com/rss/search?q=site:sci.gov.in+OR+site:indiacode.nic.in+OR+site:livelaw.in+Supreme+Court&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
-    name: 'MoEFCC & ISRO',
-    url: 'https://news.google.com/rss/search?q=site:moef.gov.in+OR+site:isro.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
-    name: 'NITI Aayog, MoSPI & CAG',
-    url: 'https://news.google.com/rss/search?q=site:niti.gov.in+OR+site:mospi.gov.in+OR+site:cag.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
-    name: 'SEBI & Finance Ministry',
-    url: 'https://news.google.com/rss/search?q=site:sebi.gov.in+OR+site:finmin.nic.in&hl=en-IN&gl=IN&ceid=IN:en',
-    defaultBoost: 2,
-  },
-  {
-    name: 'Andhra Pradesh Govt (APPSC)',
-    url: 'https://news.google.com/rss/search?q=site:ap.gov.in+OR+%22Andhra+Pradesh%22+cabinet+OR+budget&hl=en-IN&gl=IN&ceid=IN:en',
+    name: 'The Hindu (National & Polity)',
+    url: 'https://www.thehindu.com/news/national/feeder/default.rss',
     defaultBoost: 1,
   },
   {
-    name: 'The Hindu / UPSC Policy',
-    url: 'https://news.google.com/rss/search?q=site:thehindu.com+Supreme+Court+OR+RBI+OR+Parliament+OR+ISRO&hl=en-IN&gl=IN&ceid=IN:en',
+    name: 'The Hindu (Economy)',
+    url: 'https://www.thehindu.com/business/Economy/feeder/default.rss',
     defaultBoost: 1,
+  },
+  {
+    name: 'The Hindu (International)',
+    url: 'https://www.thehindu.com/news/international/feeder/default.rss',
+    defaultBoost: 1,
+  },
+  {
+    name: 'The Hindu (Environment & Energy)',
+    url: 'https://www.thehindu.com/sci-tech/energy-and-environment/feeder/default.rss',
+    defaultBoost: 1,
+  },
+  {
+    name: 'The Hindu (Andhra Pradesh / APPSC)',
+    url: 'https://www.thehindu.com/news/states/andhra-pradesh/feeder/default.rss',
+    defaultBoost: 1,
+  },
+  {
+    name: 'Indian Express (Explained)',
+    url: 'https://indianexpress.com/section/explained/feed/',
+    defaultBoost: 2,
   },
 ];
 
