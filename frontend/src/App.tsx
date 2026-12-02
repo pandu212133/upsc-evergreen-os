@@ -1,6 +1,7 @@
-import { BookMarked, Brain, Compass, FileUp, Lock, Newspaper, Search, Unlock } from 'lucide-react';
+import { BookMarked, Brain, CalendarClock, Compass, FileUp, Lock, Newspaper, Search, Unlock } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ExamTrack } from './db/syllabus';
+import { BriefingPage } from './pages/BriefingPage';
 import { ClipperPage } from './pages/ClipperPage';
 import { DigestPage } from './pages/DigestPage';
 import { NotesPage } from './pages/NotesPage';
@@ -9,7 +10,7 @@ import { ResearchPage } from './pages/ResearchPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TodayPage } from './pages/TodayPage';
 
-type TabKey = 'today' | 'digest' | 'notes' | 'clipper' | 'recall' | 'research' | 'settings';
+type TabKey = 'today' | 'digest' | 'notes' | 'clipper' | 'recall' | 'research' | 'briefing' | 'settings';
 
 export function App() {
   const [tab, setTab] = useState<TabKey>('today');
@@ -53,6 +54,7 @@ export function App() {
     { key: 'clipper', label: 'Clip/PDF', icon: <FileUp size={18} /> },
     { key: 'recall', label: 'Practice', icon: <Brain size={18} /> },
     { key: 'research', label: 'Research', icon: <Search size={18} /> },
+    { key: 'briefing', label: '12h Brief', icon: <CalendarClock size={18} /> },
   ];
 
   const triggerRefresh = () => setRefreshSignal((c) => c + 1);
@@ -116,6 +118,7 @@ export function App() {
             onNoteSaved={triggerRefresh}
           />
         )}
+        {tab === 'briefing' && <BriefingPage />}
         {tab === 'recall' && (
           <RecallPage
             refreshSignal={refreshSignal}

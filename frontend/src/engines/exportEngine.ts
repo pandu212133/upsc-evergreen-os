@@ -4,7 +4,18 @@
 
 import { Document, HeadingLevel, Packer, Paragraph, TextRun } from 'docx';
 import { jsPDF } from 'jspdf';
-import type { EvergreenNote } from '../db/database';
+import type { DigestCluster, EvergreenNote } from '../db/database';
+
+export interface BriefingPayload {
+  date: string;
+  window: '06-18' | '18-06';
+  windowStartIso: string;
+  windowEndIso: string;
+  clusters: DigestCluster[];
+  totalItems: number;
+  sourcesChecked: number;
+  failedSources: string[];
+}
 
 /**
  * Sanitizes rupee symbol and smart punctuation so standard PDF fonts never render tofu boxes.
@@ -232,6 +243,129 @@ export async function shareToAppleNotes(note: EvergreenNote): Promise<boolean> {
   }
   await navigator.clipboard.writeText(text);
   return false;
+}
+
+export function exportBriefingToA4Pdf(briefing: BriefingPayload): void {
+  const pdf = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
+  const pageWidth = pdf.internal.pageSize.getWidth();
+  const pageHeight = pdf.internal.pageSize.getHeight();
+  const margin = 15;
+  const contentWidth = pageWidth - margin * 2;
+  let y = margin;
+
+  const windowLabel = briefing.window === '06-18' ? '06:00 AM - 06:00 PM IST' : '06:00 PM - 06:00 AM IST';
+  const ensureSpace = (neededMm: number) => {
+    if (y + neededMm > pageHeight - 18) {
+      pdf.addPage();
+      y = margin;
+    }
+  };
+
+  pdf.setFillColor(15, 23, 42);
+  pdf.roundedRect(margin, y, contentWidth, 18, 2, 2, 'F');
+  pdf.setTextColor(248, 250, 252);
+  pdf.setFont('helvetica', 'bold');
+  pdf.setFontSize(13);
+  pdf.text(`UPSC 12-Hour Official Briefing - ${briefing.date}`, margin + 4, y + 7.5);
+  pdf.setFont('helvetica', 'normal');
+  pdf.setFontSize(8.5);
+  pdf.setTextColor(148, 163, 184);
+  pdf.text(
+    `Window: ${windowLabel} | ${briefing.totalItems} items across ${briefing.clusters.length} topics | Sources: ${briefing.sourcesChecked}`,
+    margin + 4,
+    y + 13.5
+  );
+  y += 23;
+
+  for (const cluster of briefing.clusters) {
+    ensureSpace(22);
+    pdf.setFillColor(241, 245, 249);
+    pdf.rect(margin, y, contentWidth, 7, 'F');
+    pdf.setFont('helvetica', 'bold');
+    pdf.setFontSize(9.5);
+    pdf.setTextColor(30, 58, 138);
+    pdf.text(
+      sanitizePdfText(`${cluster.gsPaper} | ${cluster.syllabusTopic} (Yield ${cluster.relevanceScore}/10)`).slice(0, 90),
+      margin + 2.5,
+      y + 5
+    );
+    y += 10;
+
+    for (const item of cluster.items) {
+      const titleLines = pdf.splitTextToSize(sanitizePdfText(item.title), contentWidth - 4) as string[];
+      const sumLines = pdf.splitTextToSize(sanitizePdfText(item.summary), contentWidth - 6) as string[];
+      ensureSpace((titleLines.length + sumLines.length) * 4.4 + 10);
+
+      pdf.setFont('helvetica', 'bold');
+      pdf.setFontSize(9.5);
+      pdf.setTextColor(15, 23, 42);
+      pdf.text(titleLines, margin + 2, y);
+      y += titleLines.length * 4.4 + 1;
+
+      pdf.setFont('helvetica', 'normal');
+      pdf.setFontSize(8.8);
+      pdf.setTextColor(51, 65, 85);
+      pdf.text(sumLines, margin + 4, y);
+      y += sumLines.length * 4.2 + 1;
+
+      pdf.setTextColor(2, 132, 199);
+      pdf.setFontSize(8);
+      pdf.textWithLink(sanitizePdfText(`Source: ${item.source}`), margin + 4, y, { url: item.url });
+      y += 6;
+    }
+    y += 2;
+  }
+
+  const totalPages = pdf.getNumberOfPages();
+  for (let p = 1; p <= totalPages; p++) {
+    pdf.setPage(p);
+    pdf.setFont('helvetica', 'normal');
+    pdf.setFontSize(8);
+    pdf.setTextColor(100, 116, 139);
+    pdf.text(`UPSC Evergreen OS 12h Briefing (${briefing.date})  |  Page ${p} of ${totalPages}`, margin, pageHeight - 8);
+  }
+
+  pdf.save(`upsc-12h-briefing-${briefing.date}-${briefing.window}.pdf`);
+}
+
+export async function exportBriefingToDocx(briefing: BriefingPayload): Promise<void> {
+  const windowLabel = briefing.window === '06-18' ? '06:00 AM - 06:00 PM IST' : '06:00 PM - 06:00 AM IST';
+  const children: Paragraph[] = [
+    new Paragraph({
+      text: `UPSC 12-Hour Official Briefing (${briefing.date})`,
+      heading: HeadingLevel.HEADING_1,
+    }),
+    new Paragraph({
+      children: [
+        new TextRun({
+          text: `Window: ${windowLabel} | ${briefing.totalItems} items | ${briefing.sourcesChecked} official/policy sources checked`,
+          bold: true,
+        }),
+      ],
+    }),
+  ];
+
+  for (const cluster of briefing.clusters) {
+    children.push(
+      new Paragraph({
+        text: `${cluster.gsPaper} — ${cluster.syllabusTopic} (Yield ${cluster.relevanceScore}/10)`,
+        heading: HeadingLevel.HEADING_2,
+      })
+    );
+    for (const item of cluster.items) {
+      children.push(
+        new Paragraph({
+          children: [new TextRun({ text: item.title, bold: true })],
+        }),
+        new Paragraph({ text: item.summary }),
+        new Paragraph({ text: `Source: ${item.source} — ${item.url}` })
+      );
+    }
+  }
+
+  const doc = new Document({ sections: [{ children }] });
+  const blob = await Packer.toBlob(doc);
+  downloadBlob(blob, `upsc-12h-briefing-${briefing.date}-${briefing.window}.docx`);
 }
 
 export function downloadBlob(blob: Blob, filename: string): void {

@@ -5,7 +5,7 @@ import {
   parseResilientJson,
   stripThinkAndFences,
 } from './nim';
-import { fetchAllUpscFeeds } from './rss';
+import { fetchAllUpscFeeds, fetchBriefingWindow } from './rss';
 import { runPublicSearch } from './search';
 import { safeFetchExternal, SsrfBlockedError } from './ssrf';
 
@@ -165,10 +165,15 @@ export default {
             modes: ['byok', ...(env.NVIDIA_API_KEY ? ['gateway'] : [])],
           },
           rssFeeds: [
-            'PIB India (Official)',
-            'RBI Press Releases',
+            'PIB India (Official + Policy Index)',
+            'RBI Press Releases & Notifications',
             'PRS Legislative Research',
-            'MEA / India Diplomacy',
+            'MEA (External Affairs)',
+            'Supreme Court & India Code',
+            'MoEFCC & ISRO',
+            'NITI Aayog, MoSPI & CAG',
+            'SEBI & Finance Ministry',
+            'Andhra Pradesh Govt (APPSC)',
             'The Hindu / UPSC Policy',
           ],
           searchAdapters: [
@@ -203,6 +208,26 @@ export default {
       return jsonResponse(fresh, 200, origin, env);
     }
 
+    if (request.method === 'POST' && url.pathname === '/api/briefing') {
+      const allowed = await checkRateLimit(request, env, 'briefing', 12);
+      if (!allowed) {
+        return jsonResponse({ error: 'Rate limit exceeded for briefing. Try again in 1 minute.' }, 429, origin, env);
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        date?: string;
+        window?: '06-18' | '18-06';
+      };
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const dateStr = body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : yesterday;
+      const win = body.window === '18-06' ? '18-06' : '06-18';
+      try {
+        const briefing = await fetchBriefingWindow(dateStr, win);
+        return jsonResponse({ ok: true, ...briefing }, 200, origin, env);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: (err as Error).message }, 400, origin, env);
+      }
+    }
+
     if (request.method === 'POST' && url.pathname === '/api/digest/sync') {
       const allowed = await checkRateLimit(request, env, 'sync', 6);
       if (!allowed) {
@@ -219,6 +244,26 @@ export default {
         return jsonResponse({ ...parsed, stale: true, failedSources: fresh.failedSources }, 200, origin, env);
       }
       return jsonResponse(fresh, 200, origin, env);
+    }
+
+    if (request.method === 'POST' && url.pathname === '/api/briefing') {
+      const allowed = await checkRateLimit(request, env, 'briefing', 12);
+      if (!allowed) {
+        return jsonResponse({ error: 'Rate limit exceeded for briefing. Try again in 1 minute.' }, 429, origin, env);
+      }
+      const body = (await request.json().catch(() => ({}))) as {
+        date?: string;
+        window?: '06-18' | '18-06';
+      };
+      const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
+      const dateStr = body.date && /^\d{4}-\d{2}-\d{2}$/.test(body.date) ? body.date : yesterday;
+      const win = body.window === '18-06' ? '18-06' : '06-18';
+      try {
+        const briefing = await fetchBriefingWindow(dateStr, win);
+        return jsonResponse({ ok: true, ...briefing }, 200, origin, env);
+      } catch (err) {
+        return jsonResponse({ ok: false, error: (err as Error).message }, 400, origin, env);
+      }
     }
 
     if (request.method === 'GET' && url.pathname === '/api/models') {

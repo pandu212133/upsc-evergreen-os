@@ -170,8 +170,18 @@ const UPSC_SOURCES = [
     defaultBoost: 2,
   },
   {
+    name: 'PIB India (Policy Index)',
+    url: 'https://news.google.com/rss/search?q=site:pib.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
     name: 'RBI Press Releases',
     url: 'https://www.rbi.org.in/pressreleases_rss.xml',
+    defaultBoost: 2,
+  },
+  {
+    name: 'RBI Policy & Notifications',
+    url: 'https://news.google.com/rss/search?q=site:rbi.org.in&hl=en-IN&gl=IN&ceid=IN:en',
     defaultBoost: 2,
   },
   {
@@ -180,8 +190,33 @@ const UPSC_SOURCES = [
     defaultBoost: 2,
   },
   {
-    name: 'MEA / India Diplomacy',
-    url: 'https://news.google.com/rss/search?q=site:mea.gov.in+OR+India+foreign+policy&hl=en-IN&gl=IN&ceid=IN:en',
+    name: 'MEA (External Affairs)',
+    url: 'https://news.google.com/rss/search?q=site:mea.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
+    name: 'Supreme Court & India Code',
+    url: 'https://news.google.com/rss/search?q=site:sci.gov.in+OR+site:indiacode.nic.in+OR+site:livelaw.in+Supreme+Court&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
+    name: 'MoEFCC & ISRO',
+    url: 'https://news.google.com/rss/search?q=site:moef.gov.in+OR+site:isro.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
+    name: 'NITI Aayog, MoSPI & CAG',
+    url: 'https://news.google.com/rss/search?q=site:niti.gov.in+OR+site:mospi.gov.in+OR+site:cag.gov.in&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
+    name: 'SEBI & Finance Ministry',
+    url: 'https://news.google.com/rss/search?q=site:sebi.gov.in+OR+site:finmin.nic.in&hl=en-IN&gl=IN&ceid=IN:en',
+    defaultBoost: 2,
+  },
+  {
+    name: 'Andhra Pradesh Govt (APPSC)',
+    url: 'https://news.google.com/rss/search?q=site:ap.gov.in+OR+%22Andhra+Pradesh%22+cabinet+OR+budget&hl=en-IN&gl=IN&ceid=IN:en',
     defaultBoost: 1,
   },
   {
@@ -412,6 +447,74 @@ export async function fetchAllUpscFeeds(): Promise<{
     syncedAt: new Date().toISOString(),
     clusters: clusters.slice(0, 35),
     totalItems: allItems.length,
+    sourcesChecked: UPSC_SOURCES.length,
+    failedSources,
+  };
+}
+
+/**
+ * Fetches and filters all authentic govt/policy RSS feeds for a specific 12-hour IST window.
+ * @param dateStr YYYY-MM-DD in IST
+ * @param windowType '06-18' (6 AM to 6 PM IST) or '18-06' (6 PM to 6 AM next day IST)
+ */
+export async function fetchBriefingWindow(
+  dateStr: string,
+  windowType: '06-18' | '18-06' = '06-18'
+): Promise<{
+  date: string;
+  window: '06-18' | '18-06';
+  windowStartIso: string;
+  windowEndIso: string;
+  clusters: TopicCluster[];
+  totalItems: number;
+  sourcesChecked: number;
+  failedSources: string[];
+}> {
+  const startHour = windowType === '06-18' ? '06:00:00' : '18:00:00';
+  const startMs = Date.parse(`${dateStr}T${startHour}+05:30`);
+  if (!Number.isFinite(startMs)) {
+    throw new Error('Invalid date format. Expected YYYY-MM-DD.');
+  }
+  const endMs = startMs + 12 * 60 * 60 * 1000;
+
+  const failedSources: string[] = [];
+  const results = await Promise.allSettled(
+    UPSC_SOURCES.map(async (src) => {
+      const res = await fetch(src.url, {
+        signal: AbortSignal.timeout(8000),
+        headers: {
+          'User-Agent': 'UPSC-Evergreen-OS/1.0',
+          Accept: 'application/rss+xml, application/xml, text/xml',
+        },
+      });
+      if (!res.ok) throw new Error(`${src.name}: HTTP ${res.status}`);
+      const xml = await res.text();
+      return parseRssXml(xml, src.name, src.defaultBoost, { maxAgeDays: 14 });
+    })
+  );
+
+  const windowItems: FeedItem[] = [];
+  results.forEach((r, idx) => {
+    if (r.status === 'fulfilled') {
+      for (const item of r.value) {
+        const pubMs = Date.parse(item.publishedAt);
+        if (Number.isFinite(pubMs) && pubMs >= startMs && pubMs <= endMs) {
+          windowItems.push(item);
+        }
+      }
+    } else {
+      failedSources.push(UPSC_SOURCES[idx].name);
+    }
+  });
+
+  const clusters = clusterFeedItems(windowItems);
+  return {
+    date: dateStr,
+    window: windowType,
+    windowStartIso: new Date(startMs).toISOString(),
+    windowEndIso: new Date(endMs).toISOString(),
+    clusters,
+    totalItems: windowItems.length,
     sourcesChecked: UPSC_SOURCES.length,
     failedSources,
   };
