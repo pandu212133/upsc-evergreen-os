@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import worker from '../src/index';
 import { diagnoseNimHttpStatus, parseResilientJson, stripThinkAndFences } from '../src/nim';
-import { classifyUpscTopic, clusterFeedItems, parseRssXml } from '../src/rss';
+import { classifyUpscTopic, clusterFeedItems, isEnglishContent, parseRssXml } from '../src/rss';
 import { decodeHtmlEntities, SsrfBlockedError, validateSafeHttpsUrl } from '../src/ssrf';
 
 describe('SSRF Protection', () => {
@@ -102,6 +102,12 @@ describe('HTML & RSS Extraction + Anti-Snowball Clustering', () => {
     `;
     const items = parseRssXml(oldXml, 'PRS', 2);
     expect(items).toHaveLength(0);
+  });
+
+  it('filters out Hindi and other non-English RSS items', () => {
+    expect(isEnglishContent('भारत सरकार की नई नीति')).toBe(false);
+    expect(isEnglishContent('ఆంధ్రప్రదేశ్ బడ్జెట్')).toBe(false);
+    expect(isEnglishContent('RBI Monetary Policy Committee keeps repo rate unchanged.')).toBe(true);
   });
 
   it('clusters with frozen seeds and computes cross-topic interlinks (>=2 shared keywords)', () => {

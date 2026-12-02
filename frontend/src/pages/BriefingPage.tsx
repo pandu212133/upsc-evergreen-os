@@ -1,11 +1,14 @@
 import { CalendarClock, Download, ExternalLink, FileText, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
+import type { GsPaper } from '../db/database';
 import {
   exportBriefingToA4Pdf,
   exportBriefingToDocx,
   type BriefingPayload,
 } from '../engines/exportEngine';
 import { loadGatewayConfig } from '../engines/vault';
+
+const PAPERS: Array<GsPaper | 'ALL'> = ['ALL', 'GS-I', 'GS-II', 'GS-III', 'GS-IV', 'Prelims'];
 
 function getYesterdayIstDate(): string {
   const istNow = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
@@ -17,8 +20,30 @@ export function BriefingPage() {
   const [date, setDate] = useState<string>(getYesterdayIstDate);
   const [windowType, setWindowType] = useState<'06-18' | '18-06'>('06-18');
   const [briefing, setBriefing] = useState<BriefingPayload | null>(null);
+  const [gsFilter, setGsFilter] = useState<GsPaper | 'ALL'>('ALL');
+  const [sortBy, setSortBy] = useState<'yield' | 'latest'>('yield');
+  const [highYieldOnly, setHighYieldOnly] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const visibleClusters = (briefing?.clusters || [])
+    .filter((c) => (gsFilter === 'ALL' ? true : c.gsPaper === gsFilter))
+    .filter((c) => (!highYieldOnly ? true : c.relevanceScore >= 7))
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'yield') return b.relevanceScore - a.relevanceScore;
+      const timeA = Date.parse(a.items[0]?.publishedAt || '') || 0;
+      const timeB = Date.parse(b.items[0]?.publishedAt || '') || 0;
+      return timeB - timeA;
+    });
+
+  const exportPayload: BriefingPayload | null = briefing
+    ? {
+        ...briefing,
+        clusters: visibleClusters,
+        totalItems: visibleClusters.reduce((acc, c) => acc + c.items.length, 0),
+      }
+    : null;
 
   async function fetchBriefing() {
     setLoading(true);
@@ -84,17 +109,53 @@ export function BriefingPage() {
           <button className="btn-primary" onClick={fetchBriefing} disabled={loading}>
             <RefreshCw size={15} /> {loading ? 'Fetching 12h Official News...' : 'Generate 12h Briefing'}
           </button>
-          {briefing && briefing.clusters.length > 0 && (
+          {exportPayload && exportPayload.clusters.length > 0 && (
             <>
-              <button className="btn-secondary" onClick={() => exportBriefingToA4Pdf(briefing)}>
+              <button className="btn-secondary" onClick={() => exportBriefingToA4Pdf(exportPayload)}>
                 <Download size={15} /> Save as A4 PDF
               </button>
-              <button className="btn-secondary" onClick={() => exportBriefingToDocx(briefing)}>
+              <button className="btn-secondary" onClick={() => exportBriefingToDocx(exportPayload)}>
                 <FileText size={15} /> Save as Word (.docx)
               </button>
             </>
           )}
         </div>
+
+        {briefing && (
+          <>
+            <div className="pill-row" style={{ marginTop: 12, marginBottom: 8 }}>
+              {PAPERS.map((p) => (
+                <button
+                  key={p}
+                  className={`filter-pill ${gsFilter === p ? 'active' : ''}`}
+                  onClick={() => setGsFilter(p)}
+                >
+                  {p}
+                </button>
+              ))}
+            </div>
+            <div className="pill-row" style={{ marginBottom: 0 }}>
+              <button
+                className={`filter-pill ${sortBy === 'yield' ? 'active' : ''}`}
+                onClick={() => setSortBy('yield')}
+              >
+                Sort: Highest Yield (10→1)
+              </button>
+              <button
+                className={`filter-pill ${sortBy === 'latest' ? 'active' : ''}`}
+                onClick={() => setSortBy('latest')}
+              >
+                Sort: Latest First
+              </button>
+              <button
+                className={`filter-pill ${highYieldOnly ? 'active' : ''}`}
+                onClick={() => setHighYieldOnly((v) => !v)}
+              >
+                High Yield Only (7+)
+              </button>
+            </div>
+          </>
+        )}
       </div>
 
       {error && <div className="status-banner error">{error}</div>}
@@ -117,7 +178,7 @@ export function BriefingPage() {
         </div>
       )}
 
-      {briefing?.clusters.map((cluster) => (
+      {visibleClusters.map((cluster) => (
         <div key={cluster.clusterId} className="card">
           <div className="card-header">
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

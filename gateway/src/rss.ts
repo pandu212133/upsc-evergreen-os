@@ -241,6 +241,21 @@ function cleanFeedText(raw: string): string {
     .trim();
 }
 
+/**
+ * Rejects Hindi (Devanagari) and other non-English script items so only English content is ingested.
+ */
+export function isEnglishContent(text: string): boolean {
+  if (!text) return false;
+  // Block Devanagari, Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Arabic, CJK
+  if (/[\u0600-\u06FF\u0900-\u0D7F\u4E00-\u9FFF]/.test(text)) {
+    return false;
+  }
+  const letters = text.match(/\p{L}/gu) || [];
+  if (letters.length === 0) return false;
+  const asciiLetters = text.match(/[A-Za-z]/g) || [];
+  return asciiLetters.length / letters.length >= 0.75;
+}
+
 export function classifyUpscTopic(
   title: string,
   summary: string,
@@ -322,6 +337,10 @@ export function parseRssXml(
 
     const rawDesc = extractTag(block, 'description') || extractTag(block, 'summary') || '';
     const summary = cleanFeedText(rawDesc).slice(0, 420);
+
+    if (!isEnglishContent(`${title} ${summary}`)) {
+      continue;
+    }
 
     const classification = classifyUpscTopic(title, summary, sourceBoost);
     const id = `${sourceName.slice(0, 6).toLowerCase().replace(/[^a-z0-9]/g, '')}-${Math.abs(

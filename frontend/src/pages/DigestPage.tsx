@@ -18,6 +18,8 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
   const [clusters, setClusters] = useState<DigestCluster[]>([]);
   const [pyqs, setPyqs] = useState<PyqRecord[]>([]);
   const [filter, setFilter] = useState<GsPaper | 'ALL'>('ALL');
+  const [sortBy, setSortBy] = useState<'yield' | 'latest'>('yield');
+  const [highYieldOnly, setHighYieldOnly] = useState(false);
   const [syncedAt, setSyncedAt] = useState<string>('');
   const [loading, setLoading] = useState(false);
   const [synthesizingId, setSynthesizingId] = useState<string | null>(null);
@@ -96,7 +98,16 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
     }
   }
 
-  const visible = filter === 'ALL' ? clusters : clusters.filter((c) => c.gsPaper === filter);
+  const visible = clusters
+    .filter((c) => (filter === 'ALL' ? true : c.gsPaper === filter))
+    .filter((c) => (!highYieldOnly ? true : c.relevanceScore >= 7))
+    .slice()
+    .sort((a, b) => {
+      if (sortBy === 'yield') return b.relevanceScore - a.relevanceScore;
+      const timeA = Date.parse(a.items[0]?.publishedAt || '') || 0;
+      const timeB = Date.parse(b.items[0]?.publishedAt || '') || 0;
+      return timeB - timeA;
+    });
 
   return (
     <div>
@@ -115,7 +126,7 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
           </button>
         </div>
 
-        <div className="pill-row" style={{ marginBottom: 0 }}>
+        <div className="pill-row" style={{ marginBottom: 8 }}>
           {PAPERS.map((p) => (
             <button
               key={p}
@@ -125,6 +136,27 @@ export function DigestPage({ nimKey, onOpenVault, onNoteSaved }: Props) {
               {p}
             </button>
           ))}
+        </div>
+
+        <div className="pill-row" style={{ marginBottom: 0 }}>
+          <button
+            className={`filter-pill ${sortBy === 'yield' ? 'active' : ''}`}
+            onClick={() => setSortBy('yield')}
+          >
+            Sort: Highest Yield (10→1)
+          </button>
+          <button
+            className={`filter-pill ${sortBy === 'latest' ? 'active' : ''}`}
+            onClick={() => setSortBy('latest')}
+          >
+            Sort: Latest First
+          </button>
+          <button
+            className={`filter-pill ${highYieldOnly ? 'active' : ''}`}
+            onClick={() => setHighYieldOnly((v) => !v)}
+          >
+            High Yield Only (7+)
+          </button>
         </div>
       </div>
 
